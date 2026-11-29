@@ -35,6 +35,7 @@ this branch are not rewritten, so links to them keep working.
 | [bc5b785](https://github.com/grubiroza/stremio-origin-webos/commit/bc5b78531c3e5a0adc79de6788126bf1a80f0246) | webOS 3 / 4: an HDR10 film's own mastering values and colour description are passed on to the TV (they went blank); a switch in Settings > Playback (shown on any TV with HDR; it does something on webOS 3 / 4 only) | another user's [#106](https://github.com/stremio-origin/webos/issues/106), fixed upstream for the next update |
 | [446e2d8](https://github.com/grubiroza/stremio-origin-webos/commit/446e2d87cb66d0ac70e0b6f59b488c666973ee00) | Dolby Vision profile 5 in a Matroska file (web copies with no HDR10 base: washed out and green as the TV plays them) goes through the local stream and shows as Dolby Vision; it has a lesson of its own, so a TV that once showed HDR10 for a profile 7 or 8 picture still converts it | [#109](https://github.com/stremio-origin/webos/issues/109) (related: [#2](https://github.com/stremio-origin/webos/issues/2)) |
 | [3d8e89a](https://github.com/grubiroza/stremio-origin-webos/commit/3d8e89ac6dd1c765f59a447d55915f543a0ba0f6) | the converted stream reads its file in requests of up to 8 MiB (2 MiB before): a 20 Mbit/s film was made at about its own speed and the TV stopped to buffer | [#110](https://github.com/stremio-origin/webos/issues/110) |
+| [d91e053](https://github.com/grubiroza/stremio-origin-webos/commit/d91e053c4b31a2ac47c088a34020af1d7d38728e) | the converted stream decodes each keyframe with its own HEVC parameter sets: a Matroska header's stale PPS no longer wins (pale, pink picture; FFmpeg 7.1.1's `hevc_mp4toannexb`), see "Changes of 2026-11-29" below | [#131](https://github.com/stremio-origin/webos/issues/131) |
 
 ### Upstream's answers so far (2026-11-22)
 
@@ -143,7 +144,7 @@ Back in the player, as one viewer asked for it: it puts away what is on screen b
 |---|---|
 | [c08cbbb](https://github.com/grubiroza/stremio-origin-webos/commit/c08cbbb7f23a38ebb6c113804b77a2b81bcd7369) | paused, the first Back puts the controls away (the paused picture alone, without the shade and "Paused"), the next one leaves (upstream it left at once); a menu's Back closes it at once, from its tabs too, and the controls with it (they stayed up for 5 s, and while paused until another key); any key or the pointer brings them back |
 
-## Changes of 2026-11-29 (not reported yet)
+## Changes of 2026-11-29 (reported: [#131](https://github.com/stremio-origin/webos/issues/131))
 
 A converter fix that is not about Dolby Vision, though Dolby Vision is how it showed: a web copy whose Matroska header
 holds a PPS other than the ones its keyframes carry (a hybrid release; its keyframes bring a different PPS chunk by
