@@ -143,6 +143,18 @@ Back in the player, as one viewer asked for it: it puts away what is on screen b
 |---|---|
 | [c08cbbb](https://github.com/grubiroza/stremio-origin-webos/commit/c08cbbb7f23a38ebb6c113804b77a2b81bcd7369) | paused, the first Back puts the controls away (the paused picture alone, without the shade and "Paused"), the next one leaves (upstream it left at once); a menu's Back closes it at once, from its tabs too, and the controls with it (they stayed up for 5 s, and while paused until another key); any key or the pointer brings them back |
 
+## Changes of 2026-11-29 (not reported yet)
+
+A converter fix that is not about Dolby Vision, though Dolby Vision is how it showed: a web copy whose Matroska header
+holds a PPS other than the ones its keyframes carry (a hybrid release; its keyframes bring a different PPS chunk by
+chunk) came through the converted stream pale and pink, and right when played straight from the file. The converter's
+FFmpeg 7.1.1 puts the header's parameter sets after each keyframe's own, so they win; FFmpeg 8.0 no longer does. Any
+file that goes through the converter (Dolby Vision, DTS / TrueHD sound) is concerned.
+
+| Commit | What |
+|---|---|
+| [d91e053](https://github.com/grubiroza/stremio-origin-webos/commit/d91e053c4b31a2ac47c088a34020af1d7d38728e) | the bytes the converter reads are mended on their way: a header (hvcC) parameter set of a kind the first keyframe carries itself, but not that very one, becomes a filler SEI of the same length, so each keyframe decodes with its own sets; a header that agrees, or a stream without sets of its own, is left as it was. Checked on the PC (7.1.1's insertion emulated: every frame bit for bit as the stream with its own sets) and on the C9 (screenshots before / after); `tests/hvccfix` |
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
