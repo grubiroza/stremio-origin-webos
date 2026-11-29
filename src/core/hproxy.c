@@ -2,6 +2,7 @@
 #include "core/net.h"
 #include "core/sbdts.h"
 #include "core/dvts.h"
+#include "core/hvccfix.h"
 #include "platform/plat.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
@@ -115,7 +116,8 @@ static void send_playlist(Conn *c, unsigned id) {
 #define WANT_MAX (8 << 20)
 static int start(void);
 static double mono_s(void);
-typedef struct { char url[4096]; NetRange *net; long long size; unsigned char *ring; long long start; int len; volatile int *stop; int contig; double rate; } Reader; /* rate: bytes a second the last request brought, its wait for the first byte included */
+typedef struct { char url[4096]; NetRange *net; long long size; unsigned char *ring; long long start; int len; volatile int *stop; int contig; double rate;
+  HvccPatch pat[4]; int npat; } Reader; /* rate: bytes a second the last request brought, its wait for the first byte included; domar (0066) pat: the header's stale HEVC parameter sets, made filler on their way to the converter (hvccfix.h) */
 static int ring_put(Reader *r, long long at, const unsigned char *b, int n) { /* appends at = start + len */
   for (int i = 0; i < n; ) { int o = (int)((at + i) % RING), k = n - i < RING - o ? n - i : RING - o; memcpy(r->ring + o, b + i, k); i += k; }
   r->len += n; if (r->len > RING) { r->start += r->len - RING; r->len = RING; } return n;
@@ -147,6 +149,7 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
   }
   int k = (int)(r->start + r->len - pos); if (k > n) k = n;
   for (int i = 0; i < k; ) { int o = (int)((pos + i) % RING), m = k - i < RING - o ? k - i : RING - o; memcpy(buf + i, r->ring + o, m); i += m; }
+  if (r->npat) hvcc_fix_apply(r->pat, r->npat, pos, buf, k); /* domar (0066) */
   return k;
 }
 static const sbd_api *D; static int dTried;
@@ -198,7 +201,13 @@ static void *conv_open(void *a) {
   if (!c->rd.net || !c->rd.ring) snprintf(err, sizeof err, "out of memory");
   else if (!dts_load()) snprintf(err, sizeof err, "no converter library");
   else { unsigned char b1; if (rd_read(&c->rd, 0, &b1, 1) < 1) snprintf(err, sizeof err, "the file can't be read"); /* (its first bytes, and its size with them) */
-    else s = D->open(rd_read, &c->rd, c->rd.size, c->ord, c->flags, 2.0, &c->dead, err, sizeof err); }
+    else {
+      /* domar (0066): an HEVC Matroska header's parameter sets the keyframes don't carry made filler before the
+         converter reads the header (its FFmpeg 7.1.1 would put them after each keyframe's own, and they would win) */
+      char why[400] = ""; int np = hvcc_fix_plan(rd_read, &c->rd, c->rd.pat, 4, why, sizeof why);
+      if (np > 0) c->rd.npat = np;
+      if (why[0]) fprintf(stderr, "[dts] %s\n", why);
+      s = D->open(rd_read, &c->rd, c->rd.size, c->ord, c->flags, 2.0, &c->dead, err, sizeof err); } }
   pthread_mutex_lock(&mu);
   if (s) { c->src = s; c->info = *D->info(s); c->state = 1; } else { c->state = -1; snprintf(c->err, sizeof c->err, "%s", err[0] ? err : "failed"); }
   pthread_mutex_unlock(&mu);
