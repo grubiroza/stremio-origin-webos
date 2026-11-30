@@ -156,6 +156,16 @@ file that goes through the converter (Dolby Vision, DTS / TrueHD sound) is conce
 |---|---|
 | [d91e053](https://github.com/grubiroza/stremio-origin-webos/commit/d91e053c4b31a2ac47c088a34020af1d7d38728e) | the bytes the converter reads are mended on their way: a header (hvcC) parameter set of a kind the first keyframe carries itself, but not that very one, becomes a filler SEI of the same length, so each keyframe decodes with its own sets; a header that agrees, or a stream without sets of its own, is left as it was. Checked on the PC (7.1.1's insertion emulated: every frame bit for bit as the stream with its own sets) and on the C9 (screenshots before / after); `tests/hvccfix` |
 
+## Changes of 2026-11-30 (not reported yet)
+
+A next episode that started on its own came without its Dolby Vision, and right when started again by hand: its start
+had read the place its debrid link led to when the episode's previews were made ahead, minutes before, and that place
+held something else than the file.
+
+| Commit | What |
+|---|---|
+| [53cd4e5](https://github.com/grubiroza/stremio-origin-webos/commit/53cd4e5317c988fef289ded3ab2f4ef06a47377e) | a session whose first read went straight to a place learnt before, and found no Matroska there, forgets that place (for every reader) and reads the head once more through the link, before the film is handed to the TV as it is. Tried on the C9 through the cast receiver with a local link that led first to a small MP4, then to a Dolby Vision clip: before, HDR10 straight from the TV; after, converted, Dolby Vision |
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
