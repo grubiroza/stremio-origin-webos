@@ -827,7 +827,18 @@ static void *session_main(void *arg) { plat_thread_background(5);
   MkvSession *s = arg; int e = 0;
   static const double retry[] = { 0.5, 1.5, 3, 5 };
   s->net = net_range_new(); if (!s->net) { fallback(s, "net"); goto out; }
-  for (int a = 0;; a++) { e = probe(s); if (s->dead) goto out; if (e > 0 && net_err(e) && a < 4) { wait_for(s, retry[a]); continue; } break; } /* a network hiccup (debrid CDN, the engine still starting) is retried */
+  int ledBefore = net_led_known(s->url); /* domar: where the link leads was learnt before this session (by another reader, maybe minutes ago): the first read goes straight there */
+  for (int pass = 0; pass < 2; pass++) {
+    for (int a = 0;; a++) { e = probe(s); if (s->dead) goto out; if (e > 0 && net_err(e) && a < 4) { wait_for(s, retry[a]); continue; } break; } /* a network hiccup (debrid CDN, the engine still starting) is retried */
+    if (e != -1 || !ledBefore || pass) break;
+    /* domar: no Matroska at the place learnt before, though that place answered: it may hold something else than where
+       the link leads now. Seen 2026-11-29: the next episode's previews, made ahead at 80 %, followed its debrid link
+       while it led to something that was not the file; the episode's own start then read that remembered place, found
+       no Matroska, and the film played straight from the TV without its Dolby Vision (the TV itself, asking the link,
+       got the file). The link is asked again, once */
+    fprintf(stderr, "[mkv] not Matroska where the link led before: asked through the link again\n");
+    net_range_forget(s->net, s->url);
+  }
   if (e == -1 && (mkvWantCues || s->keysOnly) && !s->dead) mp4_load(s); /* (an MP4: its keyframes for the seek previews; its subtitles stay the player's) */
   if (e) { fallback(s, e == -1 ? "notmkv" : e == -2 ? "notracks" : errname(e)); goto out; }
   int any = 0;
