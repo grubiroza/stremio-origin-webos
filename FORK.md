@@ -49,6 +49,10 @@ this branch are not rewritten, so links to them keep working.
 - [#30](https://github.com/stremio-origin/webos/issues/30): fixed for the next update. Addon addresses get room for
   4,000 characters everywhere they are used, and a subtitle's own address 2,000.
 
+Upstream 1.2.0 (2026-12-01) and 1.2.1 (2026-12-02) ship their own fixes for #89, #90, #102, #103, #107, #109, #110,
+#131 and the Real-Debrid previews of #81 (see its release notes). This branch stays on 1.1.1 for now, with the few
+upstream fixes listed under "Changes of 2026-12-02" carried back; a branch on 1.2.x may follow.
+
 ## Features and preferences (not reported yet; here as they are)
 
 | Commit | What |
@@ -166,6 +170,23 @@ held something else than the file.
 |---|---|
 | [53cd4e5](https://github.com/grubiroza/stremio-origin-webos/commit/53cd4e5317c988fef289ded3ab2f4ef06a47377e) | a session whose first read went straight to a place learnt before, and found no Matroska there, forgets that place (for every reader) and reads the head once more through the link, before the film is handed to the TV as it is. Tried on the C9 through the cast receiver with a local link that led first to a small MP4, then to a Dolby Vision clip: before, HDR10 straight from the TV; after, converted, Dolby Vision |
 
+## Changes of 2026-12-02: carried back from upstream 1.2.0 / 1.2.1
+
+Upstream's own fixes that apply to 1.1.1 as it is, taken into this branch; credit to upstream
+([stremio-origin/webos](https://github.com/stremio-origin/webos), tags `v1.2.0`, `v1.2.1`).
+
+| Commit | What |
+|---|---|
+| [1e52d02](https://github.com/grubiroza/stremio-origin-webos/commit/1e52d021edb9369b19bd54c36b3be1a9384cee9d) | two crashes in 1.1.1's own code: a wrapped line that starts on a blank line read past its text (`wrap_lines`, 1.2.1), and a library field set from its own old value read freed memory (`set_str`, 1.2.0) |
+| [4ce3d2e](https://github.com/grubiroza/stremio-origin-webos/commit/4ce3d2e5f009eb62596efb5dc1798231071fb608) | stream addons asked as the official apps ask them: six at once (three before), 60 s for streams, 15 s to connect for a slow request, up to 10 redirects, JSON after a byte-order mark (1.2.0) |
+| [a814f7b](https://github.com/grubiroza/stremio-origin-webos/commit/a814f7bb3fedb44732c102c4115b7f687f60bfca) | upstream's two additions to this fork's `wrong_file()` (#102): a file of 10 minutes or more is the wrong one only when it ends before the kept place, and 10 minutes played make it the film after all (1.2.0) |
+
+Tried on the C9: two Dolby Vision profile 8 films through the converter (one of them with a stale PPS in its Matroska
+header, #131, still made filler by d91e053), shown as Dolby Vision; their places kept as usual; the player's Sources
+filled from three addons. On this TV the build runs with `libsbdts.so` from the official 1.2.1 package, whose interface is the
+same as 1.1.1's (`sbd_get` 2, `sbd_prev_get` 1): its seek previews of an HDR or Dolby Vision film are tone-mapped,
+where 1.1.1's showed them flat and grey, and its FFmpeg carries the #131 change at the root.
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
@@ -193,7 +214,8 @@ As upstream builds it: `tools/build.sh webos`, with Zig 0.17.0 and the sysroot o
 imported functions.
 
 A build made without upstream's private keys file has no TMDB or Trakt key built in. Add your own in
-Settings > Keys. The torrent and DTS libraries are taken from the official package of the same version.
+Settings > Keys. The torrent and DTS libraries are taken from the official package of the same version (since
+2026-12-02 the DTS one, `libsbdts.so`, from 1.2.1: the same interface).
 
 ## How it was made
 
