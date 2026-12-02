@@ -532,7 +532,7 @@ static void push_item(cJSON *it) {
 }
 static void lib_store(cJSON *it, int push) { char iso[40]; now_iso(iso, sizeof iso); cJSON_DeleteItemFromObjectCaseSensitive(it, "_mtime"); cJSON_AddStringToObject(it, "_mtime", iso); libVer++; store_set_node("lib", store_node("lib")); if (push) push_item(it); }
 void lib_save(cJSON *it) { lib_store(it, 1); }
-static void set_str(cJSON *o, const char *k, const char *v) { cJSON_DeleteItemFromObjectCaseSensitive(o, k); cJSON_AddStringToObject(o, k, v ? v : ""); }
+static void set_str(cJSON *o, const char *k, const char *v) { cJSON *n = cJSON_CreateString(v ? v : ""); if (!n) return; cJSON_DeleteItemFromObjectCaseSensitive(o, k); cJSON_AddItemToObject(o, k, n); } /* (the new copy first: v may be the old value's own text, freed by the delete; upstream 1.2.0, from #121) */
 static void set_bool(cJSON *o, const char *k, int v) { cJSON_DeleteItemFromObjectCaseSensitive(o, k); cJSON_AddBoolToObject(o, k, v); }
 /* the year as the title's metadata gives it ("2019", "2019–2021"), when that metadata is at hand */
 static void meta_year(const Item *it, char *out, size_t cap) {
