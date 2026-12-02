@@ -63,7 +63,7 @@ static struct {
   char err[160]; double pos, dur, bufEnd, fps; int w, h, rate; long bits; char hdr[24], scan[24];
   char sei[480], vui[160]; /* domar: the film's own HDR10 values as the TV's player reports them: the insides of videoInfo's "SEI" and "VUI" objects */
   VidTrack aud[16]; int naud; VidTrack txt[24]; int ntxt; int curAud, curTxt;
-  int bindWanted, died, diedBehind;
+  int bindWanted, died, diedBehind, diedPolicy; /* domar: diedPolicy, the TV took the decoder ("released by policy action"): loaded again once the app has the focus back */
 } S;
 static char url[8192];
 static struct { int on; char base[4096]; double off, dur; } timed; /* video_load_timed: seeks are loads, times offset */
@@ -81,6 +81,16 @@ static int seekWait; static Uint32 seekWaitAt; /* a seek sent, its seekDone not 
 static double seekTarget = -1; static Uint32 seekAt; static int seekRefusedTries; static Uint32 seekRetryAt;
 static struct { int on; double at; int aud, txt, pause; } resume; /* pause: paused again once loaded (a film that died behind another app, paused: #69) */
 extern int app_behind(void); /* core/away.c */
+extern int app_focused(void); /* core/away.c (domar) */
+/* domar: "VDEC / ADEC_BANDWIDTH resource is released by policy action" (600): the TV took the decoder for something of
+   its own. Behind another app that was known (0062); it comes under an overlay too, with this app still the one in
+   front: 2026-12-01 a film converted to Dolby Vision lost the focus to something of the TV's for 5 s, the decoder went
+   2 s later, and the 600 was taken for the converted stream's failure: it fell back to the plain file, SDR, until
+   played again by hand. Now a 600 is always a pipeline that died: loaded again where it was once the app has the focus
+   back. Only one that comes back again and again while the app has the focus (a fourth within a minute) is a failure */
+static Uint32 p600At; static int p600N;
+static int policy_died(void) { Uint32 t = SDL_GetTicks(); if (!p600At || t - p600At > 60000) p600N = 0; p600At = t; if (t == 0) p600At = 1;
+  return ++p600N <= 3 || app_behind() || !app_focused(); }
 
 static void log_payload(const char *what, const char *p) { if (!p) return; size_t n = strlen(p); while (n && (p[n - 1] == '\n' || p[n - 1] == ' ')) n--; fprintf(stderr, "[video] %s %.*s\n", what, (int)(n > 600 ? 600 : n), p); }
 static bool log_reply(LSHandle *h, LSMessage *m, void *u) { (void)h; (void)u; log_payload("reply", lsPayload(m)); return true; }
@@ -302,7 +312,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     double code = num_of(p, "\"errorCode\":"); char txt[96]; str_in(p, NULL, "\"errorText\":\"", txt, sizeof txt);
     if (code == 200) S.audioUnsup = 1;                                        /* the picture goes on without this audio */
     else if (strstr(p, "is not running")) S.died = 1;                         /* the pipeline died: loaded again by video_pump */
-    else if (code == 600 && app_behind()) S.died = 1;                         /* domar (0062): "VDEC / ADEC_BANDWIDTH resource is released by policy action": the app in front took the decoder. The same as a pipeline that died (loaded again once back), not a failure: 2026-11-28 a paused film behind YouTube ended in "Playback error", a converted one fell back to the plain file */
+    else if (code == 600 && policy_died()) { S.died = 1; S.diedPolicy = 1; fprintf(stderr, "[video] the TV took the decoder (600, %s): loaded again once this app has the focus\n", app_behind() ? "another app in front" : app_focused() ? "this app in front" : "this app without the focus"); } /* domar: any 600, see policy_died; before, behind another app only. (0062): "VDEC / ADEC_BANDWIDTH resource is released by policy action": the app in front took the decoder. The same as a pipeline that died (loaded again once back), not a failure: 2026-11-28 a paused film behind YouTube ended in "Playback error", a converted one fell back to the plain file */
     else if (strstr(p, "seek Failure") || code == 108 || code == 107) { if (seekRefusedTries < 3) { seekRefusedTries++; seekRetryAt = SDL_GetTicks() + 800u * seekRefusedTries; } }
     else if (code != 0) { size_t l = S.error ? strlen(S.err) : 0; if (l < sizeof S.err - 8) snprintf(S.err + l, sizeof S.err - l, "%s%.0f %s", l ? "; " : "", code, txt); S.error = 1; S.playing = 0; S.st = VID_ERROR; } /* every code of the failure ("202 Media Not Found; 100 Playing error; 203 ..."): the player reads the reason from them */
   }
@@ -547,8 +557,8 @@ void video_pump(void) {
   int bind = 0, again = 0, died = 0; double pos = 0; int aud = 0, txt = -1, loaded = 0;
   pthread_mutex_lock(&mu);
   if (S.bindWanted & 1) bind = acb != 0; if (S.bindWanted & 2) again = 1; S.bindWanted = 0;
-  int diedPaused = 0; if (S.died && !app_behind()) { S.died = 0; died = 1; pos = S.pos; aud = S.curAud; txt = S.curTxt; diedPaused = S.pausedByUs && S.diedBehind; S.diedBehind = 0; } /* (#69: the TV took the decoder for the app in front: loaded again once back, never against that app) */
-  else if (S.died && !S.diedBehind) { S.diedBehind = 1; fprintf(stderr, "[video] the pipeline died behind another app: loaded again once in front\n"); }
+  int diedPaused = 0; if (S.died && !app_behind() && (!S.diedPolicy || app_focused())) { diedPaused = S.pausedByUs && (S.diedBehind || S.diedPolicy); S.died = 0; S.diedPolicy = 0; died = 1; pos = S.pos; aud = S.curAud; txt = S.curTxt; S.diedBehind = 0; } /* (#69: the TV took the decoder for the app in front: loaded again once back, never against that app) */ /* (domar: one the TV took by policy, also under an overlay of its own: once this app has the focus back, paused if it was) */
+  else if (S.died && !S.diedBehind) { S.diedBehind = 1; fprintf(stderr, "[video] the pipeline died %s: loaded again once in front\n", app_behind() ? "behind another app" : "under something of the TV's"); }
   loaded = S.loaded;
   pthread_mutex_unlock(&mu);
   if (bind) { pthread_t th; if (!pthread_create(&th, NULL, bind_plane, (void *)(uintptr_t)session)) pthread_detach(th); } /* every loadCompleted binds the plane again */
@@ -557,7 +567,7 @@ void video_pump(void) {
   if (died && url[0]) { fprintf(stderr, "[video] the pipeline died: loading the same source again at %.0f s\n", pos); resume.on = 1; resume.at = pos; resume.aud = aud; resume.txt = txt; resume.pause = diedPaused; start_load(); return; }
   if (txtPending != -2 && loaded && !resume.on) video_select_text(txtPending);
   if (resume.on && loaded) { /* tracks first, then the position: a track change restarts the decode */
-    resume.on = 0; if (resume.aud > 0) video_select_audio(resume.aud); if (resume.txt >= 0) video_select_text(resume.txt); if (resume.at > 1) { seek_now(resume.at); }
+    resume.on = 0; if (resume.aud > 0) video_select_audio(resume.aud); if (resume.txt >= 0) video_select_text(resume.txt); if (resume.at > 1) { pthread_mutex_lock(&mu); S.pos = resume.at; posAt = SDL_GetTicks() / 1000.0; hold_on(); pthread_mutex_unlock(&mu); seek_now(resume.at); } /* domar: the place known at once, as video_seek has it: a film loaded again paused (it died behind another app) stood at 0 until it played (no clock while paused), and Back kept 0 as its place (seen 2026-12-02) */
     if (resume.pause && !resume.on) { resume.pause = 0; video_pause(); } /* (it was paused for the other app: it stays paused; a converted stream's seek loads again first) */
   }
   if (seekTarget >= 0 && SDL_TICKS_PASSED(SDL_GetTicks(), seekAt)) { double t = seekTarget; seekTarget = -1; seek_now(t); }

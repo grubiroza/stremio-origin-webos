@@ -2859,7 +2859,7 @@ void player_tick(float dt) {
       P.chapWant = 0; P.mp4Asked = 1; mp4_chapters(P.url, on_mp4_chapters, NULL); }
     else if (n >= 0) { P.chapWant = 0; PlayerChapter pc[64]; for (int i = 0; i < n; i++) { snprintf(pc[i].name, sizeof pc[i].name, "%s", mc[i].name); pc[i].s = mc[i].s; pc[i].e = mc[i].e < 0 ? dur() : mc[i].e; } player_chapters(P.url, pc, n); } }
   chap_generate();
-  if (P.dts.conv == 2) { extern int app_behind(void); if (app_behind() || video_live()) P.dts.waitFrom = now_(); } /* domar (0062): behind another app the TV takes the decoder and the stream is loaded again once back in front: its wait for a picture starts then, not at the conversion's start (it fell back to the plain file, SDR, at once) */
+  if (P.dts.conv == 2) { extern int app_behind(void); extern int app_focused(void); if (app_behind() || !app_focused() || video_live()) P.dts.waitFrom = now_(); } /* domar: without the focus too (something of the TV's over the app takes the decoder by policy: loaded again once the focus is back, video_webos.c policy_died). (0062): behind another app the TV takes the decoder and the stream is loaded again once back in front: its wait for a picture starts then, not at the conversion's start (it fell back to the plain file, SDR, at once) */
   if (P.dts.conv == 2 && !P.failed && (vs == VID_ERROR || (!video_live() && now_() - fmax(P.dts.convT0, P.dts.waitFrom) > 25))) { dts_conv_failed(vs == VID_ERROR ? video_error() : "no picture after 25 s"); return; }
   if (P.dts.deferUntil) dts_defer_tick();
   if (vs == VID_ERROR && !P.failed && P.started && P.isP2p && !P.p2pRetried && p2p_moved_recently()) { /* the torrent's storage moved (a USB drive pulled out): the same stream once more, same moment */
