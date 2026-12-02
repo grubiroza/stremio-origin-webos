@@ -425,14 +425,18 @@ static void ep_back_check(void) {
    this film: nothing is resumed, kept or marked, the next episode does not start by itself, and another source picked
    in the player starts from the kept place. Decided once, when the length is known.
    The first time it is seen for a title, the same file is asked for again by itself (RF, rf_begin below): the words
-   on the screen come only when that did not bring the film back. */
+   on the screen come only when that did not bring the film back.
+   As upstream 1.2.0 has it (#102): a file of 10 minutes or more is not this film only when it also ends before the
+   kept place (a shorter cut that holds the place is resumed there), and 10 minutes of a file taken for the wrong one
+   played make it the film after all (a kept length that was the wrong one never sticks). */
 static struct { int want; char tried[SB_ID + SB_VID + 2]; unsigned tok; int rank; double until, startAt; Stream was, best; } RF;
 static int wrong_file(void) {
+  if (P.wrong > 0 && video_time() >= 600) { P.wrong = -1; fprintf(stderr, "[player] 10 minutes of it played: the film after all, kept as usual\n"); }
   if (P.wrong) return P.wrong > 0; if (P.isTrailer || !P.id[0] || live_title()) return 0;
   double dn = dur(); if (dn <= 0) return 0;
   cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state");
   double d = st && !strcmp(js_str(st, "video_id", ""), P.vid) ? js_num(st, "duration", 0) / 1000 : 0, to = d > 0 ? js_num(st, "timeOffset", 0) / 1000 : 0;
-  if (!(d > 0 && to > 5 && dn < d * 0.5)) { P.wrong = -1; RF.tried[0] = 0; return 0; }
+  if (!(d > 0 && to > 5 && dn < d * 0.5 && (dn < 600 || to > dn - 30))) { P.wrong = -1; RF.tried[0] = 0; return 0; }
   P.wrong = 1; fprintf(stderr, "[player] not the film this place was kept in (%.0f s long, that one %.0f s, the place at %.0f s): nothing kept or marked\n", dn, d, to);
   { char k[SB_ID + SB_VID + 2]; snprintf(k, sizeof k, "%s_%s", P.id, P.vid); /* once for a title: the same file asked for again, by the next frame */
     if (strcmp(RF.tried, k) && P.st.addon[0] && !P.isP2p && !P.closing) { snprintf(RF.tried, sizeof RF.tried, "%s", k); RF.want = 1; return 1; } }
