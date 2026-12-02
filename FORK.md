@@ -187,6 +187,16 @@ filled from three addons. On this TV the build runs with `libsbdts.so` from the 
 same as 1.1.1's (`sbd_get` 2, `sbd_prev_get` 1): its seek previews of an HDR or Dolby Vision film are tone-mapped,
 where 1.1.1's showed them flat and grey, and its FFmpeg carries the #131 change at the root.
 
+## Changes of 2026-12-02, evening (not reported yet)
+
+A film shown in Dolby Vision through the converter lost it for good when something of the TV's took the decoder, and
+a paused film could be left only with the remote laid still.
+
+| Commit | What |
+|---|---|
+| [488a36e](https://github.com/grubiroza/stremio-origin-webos/commit/488a36e21f4b7de6da1b7e872d8f4562ca90abb3) | in the player Back puts the pointer away, as an arrow does: a Magic Remote only held in the hand no longer brings the controls back before the next Back (Back first puts them away, c08cbbb). Tried with the pointer hook: eight small moves after Back leave the picture alone, the next Back leaves; a real move brings the controls back |
+| [18ce5aa](https://github.com/grubiroza/stremio-origin-webos/commit/18ce5aa143e6fc37ec03a18a7b611cd389af39d4) | "VDEC resource is released by policy action" (600) is a pipeline that died wherever it comes from (it was so only behind another app): loaded again once the app has the focus, never played on as the plain file; a film loaded again stands at its place at once (paused, it stood at 0, and Back kept 0). Tried with HDMI 4 in front of a paused Dolby Vision episode: loaded again at its place, still Dolby Vision; the overlay case itself was not reproduced |
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
