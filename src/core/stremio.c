@@ -1045,7 +1045,7 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
   if (a) cJSON_ArrayForEach(ad, a) { if (!addon_serves(ad, "stream", type, vid)) continue; if (only >= 0 && idx != only) { idx++; continue; }
     StreamPart *p = calloc(1, sizeof *p); p->req = r; p->idx = idx++; copy_str(p->name, sizeof p->name, addon_name(ad));
     char base[SB_BASE_MAX], url[SB_BASE_MAX + 768]; addon_base(ad, base, sizeof base); addon_url(url, sizeof url, base, "stream", type, vid, NULL); /* domar: 512 and 900 cut Comet's address in the middle of its setup */
-    r->pending++; net_get_timeout(url, 45000, on_streams, p); } /* slow debrid addons can take 20-30 s: the phone and PC apps wait as long */
+    r->pending++; net_get_timeout(url, 60000, on_streams, p); } /* slow debrid addons and on-demand scrapers can take 20-50 s: the official apps wait as long (upstream 1.2.0: 60 s) */
   r->count = r->pending; if (!r->pending) { done(0, ud); free(r); return 0; }
   if (ans) ans(r->pending, r->count, ud); /* (how many were asked, at once: a wait can say how many are left from its start) */
   return r->tok;
