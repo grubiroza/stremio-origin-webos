@@ -896,6 +896,12 @@ void app_key(int k, int down, int repeat) {
     else if (!down) { PTR.okPtr = 0; app_pointer_button(0, PTR.x, PTR.y); }
     return; } /* (the repeats of a held OK: the press is held as the pointer's own) */
   if (down && k >= K_LEFT && k <= K_DOWN) { ptr_put_away(); PTR.arrowHid = 1; PTR.arrowAt = NOW; PTR.anchor = 0; PTR.wokeAt = 0; PTR.dirty = 0; } /* every arrow re-arms it, hidden or not */
+  /* domar: in the player Back puts the pointer away too, as an arrow does. Back first puts the controls away (0064),
+     and the pointer moving brings them back: a remote only held in the hand moved it enough, the controls came back
+     before the next Back, and that Back put them away again instead of leaving (seen 2026-12-01: a paused film left
+     only with the remote laid still, or with Back pressed twice quickly). Now the pointer, and with it the controls,
+     comes back only with a real movement, as after an arrow */
+  if (down && !repeat && k == K_BACK && player_open()) { ptr_put_away(); PTR.arrowHid = 1; PTR.arrowAt = NOW; PTR.anchor = 0; PTR.wokeAt = 0; PTR.dirty = 0; }
   key_core(k, down, repeat);
 }
 /* where the focus is, as far as can be told from outside: the screen, the open sheet, the top bar, the centre of
