@@ -1,6 +1,7 @@
 #include "platform/plat.h"
 #include "core/mkvsubs.h"
 volatile int mkvWantCues; /* (set by the player before a film opens: its seek previews want the keyframe index even with no text track) */
+volatile int mkvExpectMkv; /* domar (0080): set by the player before a film opens: the stream's name says it is a Matroska file */
 #include "core/net.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -115,7 +116,7 @@ typedef struct { double s, e; char *t; int an; float x, y; uint32_t color; unsig
 typedef struct { Track *tr; Line *l; int *pidx; long long *skey; int n, cap; AssHdr *hdr; int state; int total, done; int scan; char **raw; unsigned *rser, nser; int rawOn; } TState; /* raw / rser: the events as the file has them, with the order they came in (only while rawOn: shown styled) */ /* state: 0 pending 1 harvesting 2 complete */
 
 struct MkvSession {
-  char *url, *keyUrl; int p2p, mp4, keysOnly; pthread_t th; pthread_mutex_t mu; pthread_cond_t cv; int dead, refs;
+  char *url, *keyUrl; int p2p, mp4, keysOnly, expectMkv; pthread_t th; pthread_mutex_t mu; pthread_cond_t cv; int dead, refs;
   int state; char err[32];
   double pos, posAt, buffered; double jumpAt; int moving;
   int sel, wantN, listed;
@@ -828,8 +829,16 @@ static void *session_main(void *arg) { plat_thread_background(5);
   static const double retry[] = { 0.5, 1.5, 3, 5 };
   s->net = net_range_new(); if (!s->net) { fallback(s, "net"); goto out; }
   int ledBefore = net_led_known(s->url); /* domar: where the link leads was learnt before this session (by another reader, maybe minutes ago): the first read goes straight there */
-  for (int pass = 0; pass < 2; pass++) {
+  int asks = 0; /* domar (0080) */
+  for (int pass = 0; pass < 4; pass++) {
     for (int a = 0;; a++) { e = probe(s); if (s->dead) goto out; if (e > 0 && net_err(e) && a < 4) { wait_for(s, retry[a]); continue; } break; } /* a network hiccup (debrid CDN, the engine still starting) is retried */
+    /* domar (0080): no Matroska through the link, though the stream's name says one: the link may have given a notice
+       clip first. Seen 2026-12-03: an addon's link to a Matroska file (its name ending .mkv) gave this reader a short
+       H.264 MP4 (60 keyframes), the TV asking a second later got the film itself: Matroska never read, no Dolby
+       Vision. Asked through the link again, twice at most (2 s, then 4 s later) */
+    if (e == -1 && s->expectMkv && !s->p2p && asks < 2 && (!ledBefore || pass)) { asks++;
+      fprintf(stderr, "[mkv] not Matroska through the link, though the stream's name says it is: asked again in %d s\n", asks * 2);
+      net_range_forget(s->net, s->url); wait_for(s, asks * 2.0); if (s->dead) goto out; continue; }
     if (e != -1 || !ledBefore || pass) break;
     /* domar: no Matroska at the place learnt before, though that place answered: it may hold something else than where
        the link leads now. Seen 2026-11-29: the next episode's previews, made ahead at 80 %, followed its debrid link
@@ -914,7 +923,7 @@ out:
 
 /* ---- the player's side ---- */
 static MkvSession *open_as(const char *url, double startPos, int p2p, int keysOnly) {
-  MkvSession *s = calloc(1, sizeof *s); if (!s) return NULL; s->keysOnly = keysOnly;
+  MkvSession *s = calloc(1, sizeof *s); if (!s) return NULL; s->keysOnly = keysOnly; s->expectMkv = !keysOnly && mkvExpectMkv; /* domar (0080) */
   s->url = strdup(url); s->p2p = p2p; s->pos = startPos > 0 ? startPos : 0; s->posAt = mono(); s->buffered = -1; s->sel = -1; s->wantN = -1; s->refs = 2;
   pthread_mutex_init(&s->mu, NULL); pthread_cond_init(&s->cv, NULL);
   if (pthread_create(&s->th, NULL, session_main, s)) { s->refs = 1; s->state = MKV_FALLBACK; snprintf(s->err, sizeof s->err, "thread"); return s; }

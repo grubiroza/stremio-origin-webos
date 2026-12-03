@@ -42,6 +42,7 @@ int  mkv_lines_in(MkvSession *s, int n, double lo, double hi, MkvLine *out, int 
 int  mkv_key_near(MkvSession *s, double t, double tol, double *out); /* the video keyframe nearest t within tol (from the Cues): 1 and *out, else 0 */
 int  mkv_key_before(MkvSession *s, double t, double tol, double *out); /* the keyframe at or before t within tol: 1 and *out, else 0 */
 extern volatile int mkvWantCues; /* the keyframe index read even without text tracks (seek previews on) */
+extern volatile int mkvExpectMkv; /* domar (0080): the stream's name says Matroska (no Matroska through the link: asked again, twice at most) */
 int  mkv_key_count(MkvSession *s);
 /* seek previews (development: SB_PREVSPIKE) */
 int  mkv_video_track(MkvSession *s, char *codec, int cap, unsigned char **priv, long *privLen); /* 1 frames usable as stored, 0 not, -1 no video yet */

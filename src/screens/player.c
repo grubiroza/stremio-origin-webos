@@ -2352,6 +2352,7 @@ static void start_video(void) {
   if (!P.isHls && !P.isTrailer && !strncmp(P.url, "http", 4)) { static unsigned szTok; P.sizeTok = ++szTok; net_size(P.url, on_size, (void *)(uintptr_t)P.sizeTok); } /* asked once per stream */
   asssubs_close(); if (mkv) { prevspike_stop(); sp_close(); mkv_close(mkv); mkv = NULL; }
   if (!P.isHls && !P.isTrailer && !strncmp(P.url, "http", 4)) { mkvWantCues = prev_enabled() && !P.isP2p && sp_may_make(); /* (seek previews want the index even with no text track; never for a torrent on a TV) */
+    { char l[1100]; snprintf(l, sizeof l, "%s %s", P.st.filename, P.sname); for (char *q = l; *q; q++) *q = (char)tolower((unsigned char)*q); mkvExpectMkv = strstr(l, ".mkv") != NULL; } /* domar (0080): a notice clip through the link first is asked past */
     mkv = mkv_open(P.url, P.startAt > 0 ? P.startAt : 0, P.isP2p); } /* not Matroska: it gives up after one small read */
   load_ext_subs(0); load_addon_subs(0); load_emb_tracks();
 }
