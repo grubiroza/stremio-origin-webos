@@ -171,7 +171,7 @@ static struct {
     int fake, fakeTried; } dts; /* dv: the Dolby Vision profile going through (7 as 8.1; 8, 5 as they are), 0 none; domar: fake, an HDR10 picture going out as 8.1 (dvhdr_convert), fakeTried decided once; 0057: 2 an SDR one as 8 (HEVC); 0060: 3 as 9 (H.264) */
   struct { double s; char nm[96]; } chap[64]; int nchap; int chLast; double chAt; int chapGen, mp4Asked; double chapReadyAt; /* the file's chapters (nm "" when only numbered); the one the pill last named, when it changed */
   int epState; double played, playTick, pzSince; /* the series' place: 0 not decided, 1 this episode is it, 2 an earlier one (it becomes the place once watched a while), 3 a special (never); played: seconds really watched */
-  int assPlain; /* styled subtitles were too slow here: plain for the rest of this film */ double lastSave; int marked; char aspect[8]; const char *res; char infoKey[256]; int pausedShown, pzHidden; double pausedAt; /* domar (0064): pzHidden, the paused controls and shade put away by Back */
+  int assPlain; /* styled subtitles were too slow here: plain for the rest of this film */ double lastSave; int marked; char aspect[8]; const char *res; char infoKey[256]; int pausedShown, pzHidden; double pausedAt; /* domar (0064): pzHidden, the paused controls and shade put away by Back */ int wheelSaid; /* domar (0078): the wheel's first use in this film logged */
   /* torrents: resolved by the engine first; the file's own subtitles and chapters from the stream itself */
   int isP2p, resolving; double posTick; int mkvTracksOk, chapWant;
   Nudge nudge; double nameAt;
@@ -1510,6 +1510,12 @@ static void osd_away(void) { hide_osd(); if (paused()) P.pzHidden = 1; }
    moment, no longer live); anything else goes on from where it stopped */
 static void play_on(void) { awayHold = 0; /* (asked to play: a phone's, behind, too) */ if (live_bcast() && P.pzSince > 0 && now_() - P.pzSince > 3) { P.pzSince = 0; video_live_rejoin(); } else video_play(); }
 static void toggle(void) { if (paused()) play_on(); else { video_pause(); save_progress(1); } }
+/* domar (0078, 2026-12-03, as Netflix's app has it): OK (the wheel's press) or a click on the picture or on play / pause:
+   playing, the film pauses and the controls come, the focus on play / pause (the next OK plays on, whatever the pointer
+   last touched); paused, it plays on and the controls go at once, Back's put-away ones included, and the hand holding
+   the remote doesn't bring them back for 2 s (as after Back). The wheel still brings them, at any moment */
+static void focus_pp(void) { int i = btn_index("pp"); if (i >= 0) { P.row = 0; P.bIdx = i; } }
+static void ok_play_on(void) { play_on(); P.pzHidden = 1; /* (until the TV says it plays: no shade, no paused controls coming back meanwhile) */ hide_osd(); app_pointer_quiet(APP_PTR_QUIET); }
 
 /* ---- seeking: presses add up and commit 1.2 s after the last one ---- */
 /* ---- chapters on the seek bar (Settings: Chapters): gaps at each start, the one under the knob named in the seek
@@ -2201,7 +2207,7 @@ static struct { float y, h, ux, uw, dx, dw, ox, ow; } PZ; /* the card's parts, f
 static struct { float x, y, w, h; int n, first; float ox[7], ow[7], oy, oh, dx, dw, dy, dh; } STZ;
 static void hub_from_player(void) { close_tray(); P.osd = 0; P.mode = 6; hub_open(1, P.id); } /* the live hub over the channel playing (mode 6) */
 static void act(const char *id) {
-  if (!strcmp(id, "pp")) toggle(); else if (!strcmp(id, "beg")) from_start(); else if (!strcmp(id, "asp")) next_aspect(); else if (!strcmp(id, "nxt")) next_auto(); else if (!strcmp(id, "cc")) cc_toggle();
+  if (!strcmp(id, "pp")) { if (paused()) { ok_play_on(); return; } toggle(); } /* domar (0078) */ else if (!strcmp(id, "beg")) from_start(); else if (!strcmp(id, "asp")) next_aspect(); else if (!strcmp(id, "nxt")) next_auto(); else if (!strcmp(id, "cc")) cc_toggle();
   else if (!strcmp(id, "chn")) { hub_from_player(); return; }
   else if (!strcmp(id, "dly")) { dly_card(); P.dlyRow = 1; return; } /* domar: the row's own button. Not dly_open(): its close_tray() turns tray.kind over, and a menu still closing would open again */
   else open_tray(!strcmp(id, "eps") ? 1 : !strcmp(id, "src") ? 2 : !strcmp(id, "aud") ? 3 : 4);
@@ -2254,8 +2260,13 @@ void player_key(int k, int down) {
     if ((k == K_CH_UP || k == K_CH_DOWN) && live_lineup_n() > 1) { live_zap(k == K_CH_UP ? 1 : -1); return; }
     if (k == K_OK && live_catalogs() > 0) { hub_from_player(); return; } /* OK: the channels */
     if (k == K_LEFT || k == K_RIGHT) { show_osd(0); return; } }
+  /* domar (0078): the wheel wakes the controls in every state (playing, paused, put away by Back, the pointer quiet)
+     and does nothing else here: it no longer moves along them, and Down on the buttons no longer puts them away */
+  if (app_key_wheel() && (k == K_UP || k == K_DOWN) && (P.mode == 0 || P.mode == 1) && P.seekT < 0) {
+    if (!P.wheelSaid) { P.wheelSaid = 1; fprintf(stderr, "[player] the wheel: the controls up\n"); }
+    show_osd(P.mode == 1); return; }
   if (P.mode == 0) {
-    if (k == K_OK) { if (P.seekT >= 0) commit_ok(); else if (P.prompt.k) prompt_go(P.prompt.idx); else { toggle(); show_osd(0); } return; }
+    if (k == K_OK) { if (P.seekT >= 0) commit_ok(); else if (P.prompt.k) prompt_go(P.prompt.idx); else if (paused()) ok_play_on(); /* domar (0078): plays on, no controls */ else { toggle(); show_osd(0); } return; }
     if (k == K_LEFT) { seek_by(-1); return; } if (k == K_RIGHT) { seek_by(1); return; }
     if ((k == K_UP || k == K_DOWN) && P.seekT >= 0 && chapters_on()) { chap_jump(k == K_UP ? 1 : -1); return; } /* seeking: from chapter to chapter */
     if (k == K_UP || k == K_DOWN) { if (P.seekT >= 0) commit_seek(); show_osd(0); return; }
@@ -2263,7 +2274,7 @@ void player_key(int k, int down) {
   arm_hide();
   if (P.row == 1) {
     if ((k == K_UP || k == K_DOWN) && P.seekT >= 0 && chapters_on()) { chap_jump(k == K_UP ? 1 : -1); return; } /* seeking: from chapter to chapter */
-    if (k == K_LEFT) seek_by(-1); else if (k == K_RIGHT) seek_by(1); else if (k == K_OK) { if (P.seekT >= 0) commit_ok(); else toggle(); }
+    if (k == K_LEFT) seek_by(-1); else if (k == K_RIGHT) seek_by(1); else if (k == K_OK) { if (P.seekT >= 0) commit_ok(); else if (paused()) ok_play_on(); /* domar (0078) */ else toggle(); }
     else if (k == K_DOWN) { if (P.seekT >= 0) commit_seek(); P.row = 0; }
     else if (k == K_UP) { if (P.prompt.k) { P.mode = 3; } else nudge_start(&P.nudge, k); }
     return; }
@@ -3680,7 +3691,7 @@ void player_ptr(int type, float x, float y) {
   if (onBtns) for (int i = 0; i < P.nbtn; i++) if (x >= P.btns[i].x && x <= P.btns[i].x + btn_ptr_w(i)) { if (P.row != 0 || P.bIdx != i) { P.row = 0; P.bIdx = i; } ptr_hv(0, x); if (down) act(P.btns[i].id); return; }
   if (onBar) { if (P.row != 1) P.row = 1; ptr_hv(1, x); if (down) P.barDown = 1; return; } /* the bar, its times included */
   ptr_hv(0, x);
-  if (down) { if (P.seekT >= 0) commit_ok(); else toggle(); show_osd(1); } /* the picture: play / pause */
+  if (down) { if (P.seekT >= 0) { commit_ok(); show_osd(1); } else if (paused()) ok_play_on(); else { toggle(); show_osd(1); focus_pp(); } } /* the picture: play / pause (domar (0078): playing on, the controls go) */
 }
 
 /* Stats for nerds: what plays and how, a few short lines (n of them filled) */

@@ -134,6 +134,9 @@ void app_pointer_button(int down, float x, float y);
 void app_pointer_wheel(float dx, float dy);
 int  app_ptr_hold(void);                          /* domar: the pointer last moved the highlight: the page does not scroll under it (until a key) */
 void app_pointer_system(int show);                /* the TV showed / hid its cursor */
+#define APP_PTR_QUIET 2.0                         /* domar (0078): seconds after Back in the player (or OK playing on) in which no movement brings the pointer back */
+void app_pointer_quiet(double s);                 /* domar (0078): the pointer away, and no movement brings it back for s seconds (the wheel, clicks and keys still do) */
+int  app_key_wheel(void);                         /* domar (0078): the key being handled came from the wheel */
 
 /* ---- toast / notices ---- */
 void toast(const char *msg, int ms, const char *key);

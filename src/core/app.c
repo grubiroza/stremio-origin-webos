@@ -832,7 +832,7 @@ static void key_core(int k, int down, int repeat);
 #define PTR_ARROW_DIST 120 /* domar: 32 until 2026-11-21: a hand that only holds the remote moved that far, and the highlight went to wherever the pointer was */
 #define PTR_WAKE 0.3 /* domar: back from an arrow, the pointer moves the highlight only after this long: the remote jolted by the press of the next arrow (17 to 230 ms before the key, as logged) no longer takes the highlight first */
 #define PTR_ARROW_PAUSE 0.3
-static struct { int on; float x, y; Hit hv; int hasHv; float hx, hy; double movedAt; int down, downAct; Hit act; double okKeyAt, clickAt, wheelAt; int eatUp, eatOk, arrowHid; double arrowAt; int anchor; float ax, ay; double tremAt; int dirty; double activeAt; int tvHid, okPtr; double wokeAt; } PTR;
+static struct { int on; float x, y; Hit hv; int hasHv; float hx, hy; double movedAt; int down, downAct; Hit act; double okKeyAt, clickAt, wheelAt; int eatUp, eatOk, arrowHid; double arrowAt; int anchor; float ax, ay; double tremAt; int dirty; double activeAt; int tvHid, okPtr; double wokeAt, quietUntil; } PTR;
 static void ptr_show(void) { PTR.arrowHid = 0; PTR.activeAt = NOW; if (PTR.tvHid) { PTR.tvHid = 0; plat_pointer_visible(1); } if (PTR.on) return; PTR.on = 1; PTR.hasHv = 0; }
 static void ptr_hide(void) { if (!PTR.on) return; PTR.on = 0; PTR.hasHv = 0; }
 static void ptr_put_away(void) { int was = PTR.on; ptr_hide(); if (was && !PTR.tvHid) { PTR.tvHid = 1; plat_pointer_visible(0); } } /* the TV's own pointer too, as its own apps do (the app's state alone left it on screen) */
@@ -860,11 +860,18 @@ static void ptr_frame(void) { if (!PTR.on || !PTR.dirty) return; PTR.dirty = 0; 
   if (!d || !d->focus || (PTR.hasHv && hit_same(d, &PTR.hv))) return;
   if (PTR.movedAt && now - PTR.movedAt < PTR_SETTLE) { PTR.dirty = 1; return; } /* the page is still moving under the pointer */
   ptrLed = 1; d->focus(d->a, d->b); ptr_keep(d); }
-void app_pointer_move(float x, float y) { if (x == PTR.x && y == PTR.y) return; PTR.x = x; PTR.y = y; if (ptr_tremor(NOW)) return; if (PTR.arrowHid) PTR.wokeAt = NOW; ptr_show(); idle_touch_by("pointer moved"); PTR.dirty = 1; }
+void app_pointer_move(float x, float y) { if (x == PTR.x && y == PTR.y) return; PTR.x = x; PTR.y = y;
+  if (PTR.quietUntil > NOW && player_open()) { PTR.anchor = 1; PTR.ax = x; PTR.ay = y; PTR.tremAt = NOW; return; } /* domar (0078): quiet (Back, OK playing on): the hand is followed, nothing comes; after it a real movement from where the hand is then, as after an arrow */
+  if (ptr_tremor(NOW)) return; if (PTR.arrowHid) PTR.wokeAt = NOW; ptr_show(); idle_touch_by("pointer moved"); PTR.dirty = 1; }
+/* domar (0078): the pointer put away as an arrow puts it, and for s seconds no movement at all brings it back (the
+   controls with it); the wheel, a click and the keys still work at once. Asked for 2026-12-03: Back hides the controls
+   and the remote must not wake them in the next two seconds (Netflix's app wakes them at once: not wanted); the same
+   when OK plays the film again and the controls close by themselves */
+void app_pointer_quiet(double s) { ptr_put_away(); PTR.arrowHid = 1; PTR.arrowAt = NOW; PTR.anchor = 0; PTR.wokeAt = 0; PTR.dirty = 0; PTR.quietUntil = NOW + s; }
 void app_pointer_button(int down, float x, float y) {
   double now = NOW; PTR.x = x; PTR.y = y;
   if (saver_on()) return; /* the screensaver covers the page: nothing under it is pressed */
-  if (down) { ptr_show(); idle_touch();
+  if (down) { PTR.quietUntil = 0; /* domar (0078): a click is meant: the quiet ends (what it does may start another) */ ptr_show(); idle_touch();
     if (PTR.okKeyAt && now - PTR.okKeyAt < PTR_DEDUPE) { PTR.eatUp = 1; return; } /* the OK key of this same press came first */
     PTR.clickAt = now;
     if (player_open()) { extern void player_ptr(int type, float x, float y); PTR.down = 2; player_ptr(1, x, y); return; } /* playing: the click is the player's (released: player_ptr(2), below) */
@@ -881,7 +888,9 @@ void app_pointer_button(int down, float x, float y) {
   const Hit *d = hit_at(x, y); if (d && hit_same(d, &PTR.act)) { ptrLed = 0; PTR.act.act(PTR.act.a, PTR.act.b); } /* released on it: its own action (domar: what it opens or changes is followed) */
 }
 /* the wheel = the Up/Down arrows (Left/Right for a sideways wheel), one per notch; it leaves the pointer out */
-void app_pointer_wheel(float dx, float dy) { double now = NOW; if (saver_on()) return; if (now - PTR.wheelAt < PTR_WHEEL || (!dx && !dy)) return; PTR.wheelAt = now; idle_touch(); int k = dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT; key_core(app_mirror_key(k), 1, 0); key_core(k, 0, 0); }
+static int wheelKey; /* domar (0078): the key being handled comes from the wheel (the player wakes its controls with it, never puts them away) */
+int app_key_wheel(void) { return wheelKey; }
+void app_pointer_wheel(float dx, float dy) { double now = NOW; if (saver_on()) return; if (now - PTR.wheelAt < PTR_WHEEL || (!dx && !dy)) return; PTR.wheelAt = now; idle_touch(); int k = dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT; wheelKey = 1; key_core(app_mirror_key(k), 1, 0); key_core(k, 0, 0); wheelKey = 0; }
 void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (PTR.arrowHid) return; ptr_show(); }
 void app_key(int k, int down, int repeat) {
   if (k == K_CURSOR_SHOW || k == K_CURSOR_HIDE) { if (down) app_pointer_system(k == K_CURSOR_SHOW); return; } /* a notice from the TV, not a key */
@@ -900,8 +909,8 @@ void app_key(int k, int down, int repeat) {
      and the pointer moving brings them back: a remote only held in the hand moved it enough, the controls came back
      before the next Back, and that Back put them away again instead of leaving (seen 2026-12-01: a paused film left
      only with the remote laid still, or with Back pressed twice quickly). Now the pointer, and with it the controls,
-     comes back only with a real movement, as after an arrow */
-  if (down && !repeat && k == K_BACK && player_open()) { ptr_put_away(); PTR.arrowHid = 1; PTR.arrowAt = NOW; PTR.anchor = 0; PTR.wokeAt = 0; PTR.dirty = 0; }
+     comes back only with a real movement, as after an arrow. domar (0078): and not at all in the first two seconds */
+  if (down && !repeat && k == K_BACK && player_open()) app_pointer_quiet(APP_PTR_QUIET);
   key_core(k, down, repeat);
 }
 /* where the focus is, as far as can be told from outside: the screen, the open sheet, the top bar, the centre of
