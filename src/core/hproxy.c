@@ -3,6 +3,7 @@
 #include "core/sbdts.h"
 #include "core/dvts.h"
 #include "core/hvccfix.h"
+#include "core/afill.h"
 #include "platform/plat.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
@@ -185,7 +186,7 @@ static int rss_mb(void) {
 #endif
 }
 typedef struct Conv { unsigned id; int ord, flags, state, refs, running; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; pthread_mutex_t runMu; double t0;
-  int fakeDv, dvCll, dvMast, dvLevel, dvSdr, dvAvc; DvtsCarry dvCarry; } Conv; /* domar: HDR10 shown as Dolby Vision (dvts.c): its values, and what one segment hands the next; 0057: dvSdr 1 / 2 an SDR picture (preset + 1) */
+  int fakeDv, dvCll, dvMast, dvLevel, dvSdr, dvAvc; DvtsCarry dvCarry; AfillCarry afCarry; } Conv; /* domar: HDR10 shown as Dolby Vision (dvts.c): its values, and what one segment hands the next; 0057: dvSdr 1 / 2 an SDR picture (preset + 1) */
 static int dvCll_, dvMast_, dvLevel_ = 6, dvSdr_, dvAvc_;
 void hls_conv_dv(int maxCll, int mastMax, int level) { dvCll_ = maxCll; dvMast_ = mastMax; dvLevel_ = level; dvSdr_ = 0; dvAvc_ = 0; }
 void hls_conv_dvsdr(int bright, int avc, int level) { dvSdr_ = 1 + (bright > 0); dvAvc_ = avc != 0; dvLevel_ = level; dvCll_ = dvMast_ = 0; } /* domar (0057; 0060 avc: H.264 as profile 9) */
@@ -220,6 +221,7 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   hls_conv_stop();
   Conv *c = calloc(1, sizeof *c); if (!c) return;
   snprintf(c->rd.url, sizeof c->rd.url, "%s", url); c->rd.size = -1; c->running = -100; c->ord = audioOrd; c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) | (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0); c->refs = 2; c->t0 = mono_s(); pthread_mutex_init(&c->runMu, NULL);
+  { AfillCarry a0 = AFILL_CARRY0; c->afCarry = a0; } /* domar (0079) */
   if (flags & HC_FAKEDV) { DvtsCarry z = DVTS_CARRY0; c->fakeDv = 1; c->dvCll = dvCll_; c->dvMast = dvMast_; c->dvLevel = dvLevel_; c->dvSdr = dvSdr_; c->dvAvc = dvAvc_; c->dvCarry = z; } /* domar */
   if (!start()) { c->state = -1; snprintf(c->err, sizeof c->err, "no local server"); }
   pthread_mutex_lock(&mu); c->id = ++convN; conv = c; pthread_mutex_unlock(&mu);
@@ -272,7 +274,15 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     /* domar: HDR10 shown as Dolby Vision: the converter's TS goes through dvts on its way (an RPU in each frame, the PMT
        marked); the runs of one conversion hand each other the continuity counter (dvts.h) */
     DvTs *dt = !c->fakeDv ? NULL : c->dvSdr ? dvts_new_sdr(c->dvSdr - 1, c->dvAvc, c->dvLevel, &c->dvCarry, fd_write, &fd) : dvts_new(c->dvCll, c->dvMast, c->dvLevel, &c->dvCarry, fd_write, &fd);
-    int r = D->run(c->src, seg, from, dt ? dvts_write : fd_write, dt ? (void *)dt : (void *)&fd, &c->stop, &st, err, sizeof err);
+    /* domar (0079): first the sound where the file has none yet (afill.h): silence before it, so the TV takes the
+       stream (its first segments without audio: "Audio Codec Not Supported" and no Dolby Vision) */
+    Afill *af = seg >= 0 && !getenv("SB_NO_AFILL") ? afill_new(c->info.outCh, D->seg_dur(c->src, seg), &c->afCarry, dt ? dvts_write : fd_write, dt ? (void *)dt : (void *)&fd) : NULL;
+    sbd_write w1 = af ? afill_write : dt ? dvts_write : fd_write; void *u1 = af ? (void *)af : dt ? (void *)dt : (void *)&fd;
+    int r = D->run(c->src, seg, from, w1, u1, &c->stop, &st, err, sizeof err);
+    if (af) { if (r == 0 && afill_flush(af) < 0) r = -1; long fr; double fs, fa; afill_stats(af, &fr, &fs, &fa); afill_carry(af, &c->afCarry);
+      if (fr && fa >= 0) fprintf(stderr, "[dts] segment %d: the file's sound starts %.1f s into it: %.1f s of silence before it (%ld frames)\n", seg, fa, fs, fr);
+      else if (fr) fprintf(stderr, "[dts] segment %d: no sound of the file's own in it: %.1f s of silence (%ld frames)\n", seg, fs, fr);
+      afill_free(af); }
     if (dt) { if (r == 0 && dvts_flush(dt) < 0) r = -1; long ra, pa, oa; dvts_stats(dt, &ra, &pa, &oa); dvts_carry(dt, &c->dvCarry);
       if (seg <= 0 || oa || (r == 0 && !ra)) fprintf(stderr, "[dv] segment %d: %ld static RPUs added, %ld PMTs marked%s\n", seg, ra, pa, oa ? ", some packets passed as they were" : "");
       dvts_free(dt); }
