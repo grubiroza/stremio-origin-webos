@@ -197,6 +197,18 @@ a paused film could be left only with the remote laid still.
 | [488a36e](https://github.com/grubiroza/stremio-origin-webos/commit/488a36e21f4b7de6da1b7e872d8f4562ca90abb3) | in the player Back puts the pointer away, as an arrow does: a Magic Remote only held in the hand no longer brings the controls back before the next Back (Back first puts them away, c08cbbb). Tried with the pointer hook: eight small moves after Back leave the picture alone, the next Back leaves; a real move brings the controls back |
 | [18ce5aa](https://github.com/grubiroza/stremio-origin-webos/commit/18ce5aa143e6fc37ec03a18a7b611cd389af39d4) | "VDEC resource is released by policy action" (600) is a pipeline that died wherever it comes from (it was so only behind another app): loaded again once the app has the focus, never played on as the plain file; a film loaded again stands at its place at once (paused, it stood at 0, and Back kept 0). Tried with HDMI 4 in front of a paused Dolby Vision episode: loaded again at its place, still Dolby Vision; the overlay case itself was not reproduced |
 
+## Changes of 2026-12-03 (not reported yet)
+
+An episode whose audio track starts 10 s after its picture never showed in Dolby Vision (the TV refused the converted
+stream: "Audio Codec Not Supported"); OK, Back and the wheel in the player now behave as Netflix's app has them, less
+its habit of waking the controls with the hand's first move.
+
+| Commit | What |
+|---|---|
+| [258a3ee](https://github.com/grubiroza/stremio-origin-webos/commit/258a3ee63ebdc99c70ed366708d765829306500f) | OK (the wheel pressed), a click on the picture or on play / pause: playing, it pauses with the controls up, the focus on play / pause; paused, it plays on and the controls go at once (after Back too). Back, and OK playing on, keep the pointer from bringing the controls back for 2 s, a real move after that does. The wheel wakes the controls in every state and no longer moves along them or puts them away. Tried on the C9 step by step with screenshots (keys, the wheel, moves and clicks through the pointer hook) |
+| [9869940](https://github.com/grubiroza/stremio-origin-webos/commit/98699404d720a8e889a4bb1b02ab233685277a2f) | the converted stream gets frames of digital silence (AC-3 / E-AC-3, the track's layout) where a segment's own sound starts more than half a second after its picture, or not at all: the TV takes such a stream only with audio from its first segment. Everything else passes byte for byte. Tried on the PC (`tests/afill`) and on the C9 with a 42 s cut of the file: before, error 200 and SDR; after, Dolby Vision and the sound from 10 s |
+| [9f4ef91](https://github.com/grubiroza/stremio-origin-webos/commit/9f4ef916c562b80f8ab0eabb02acd5f34ca896d7) | a link that gives the file reader no Matroska while the stream's name says .mkv (a notice clip first) is asked again 2 s and 4 s later, so the film's Dolby Vision, embedded subtitles and seek previews still come. Not tried on the TV (the clip came once in three days of logs) |
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
