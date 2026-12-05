@@ -209,6 +209,19 @@ its habit of waking the controls with the hand's first move.
 | [9869940](https://github.com/grubiroza/stremio-origin-webos/commit/98699404d720a8e889a4bb1b02ab233685277a2f) | the converted stream gets frames of digital silence (AC-3 / E-AC-3, the track's layout) where a segment's own sound starts more than half a second after its picture, or not at all: the TV takes such a stream only with audio from its first segment. Everything else passes byte for byte. Tried on the PC (`tests/afill`) and on the C9 with a 42 s cut of the file: before, error 200 and SDR; after, Dolby Vision and the sound from 10 s |
 | [9f4ef91](https://github.com/grubiroza/stremio-origin-webos/commit/9f4ef916c562b80f8ab0eabb02acd5f34ca896d7) | a link that gives the file reader no Matroska while the stream's name says .mkv (a notice clip first) is asked again 2 s and 4 s later, so the film's Dolby Vision, embedded subtitles and seek previews still come. Not tried on the TV (the clip came once in three days of logs) |
 
+## Changes of 2026-12-05 (not reported yet)
+
+A resumed film starts faster: the TV is asked to begin at the place instead of at 0 with a seek once the picture is
+up, a converted stream is loaded the moment the converter is open, and the stream's link gets one hit fewer. The idea
+for the first and the last two came from the betterstremio fork (#57, #62, by nesgarbo), which left the converted
+stream out.
+
+| Commit | What |
+|---|---|
+| [9db205c](https://github.com/grubiroza/stremio-origin-webos/commit/9db205c2fcdd6c89cfa8d5ce82647405942730cf) | the resume place goes with the stream's first load (LG's media option `transmission.playTime.start`), the converted stream's too (its HLS, or `?t=` for the one that can't seek); the TV's first report of its time says whether it began there, and one that began far before it gets the jump as before. Tried on the C9: the TV takes the place from a debrid MKV and from the local HLS alike; the converted stream of an SDR episode shown as Dolby Vision from its load to its picture 11.2 s before, 6.4-7.7 s now; a 2-minute clip in place of the link and a dead link handled as before |
+| [5d580ad](https://github.com/grubiroza/stremio-origin-webos/commit/5d580ad06515f7da5076a7199a0e8b83ada4ab3e) | the converter's answer is read every frame while it opens, and the conversions that start from the file's head or the TV's word on the picture are decided every frame in a stream's first minute (once a second before: up to a second each). Tried on the C9: the converted stream loaded the moment the converter opened (0.84 s later before) |
+| [5ed8820](https://github.com/grubiroza/stremio-origin-webos/commit/5ed8820141814b3392a17b8be6a3f65fa1c5f386) | the stream's size and its server's answer come from the file reader's first read of the link, not from a request of the player's own as a film starts (a link that unlocks the debrid file on each hit took two); only a stream that fails before the reader has an answer asks the link, then. Tried on the C9: the same sizes as before; a dead link's reason said at once |
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
