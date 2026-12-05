@@ -2925,6 +2925,14 @@ void player_tick(float dt) {
   if (P.dts.conv == 2) { extern int app_behind(void); extern int app_focused(void); if (app_behind() || !app_focused() || video_live()) P.dts.waitFrom = now_(); } /* domar: without the focus too (something of the TV's over the app takes the decoder by policy: loaded again once the focus is back, video_webos.c policy_died). (0062): behind another app the TV takes the decoder and the stream is loaded again once back in front: its wait for a picture starts then, not at the conversion's start (it fell back to the plain file, SDR, at once) */
   if (P.dts.conv == 2 && !P.failed && (vs == VID_ERROR || (!video_live() && now_() - fmax(P.dts.convT0, P.dts.waitFrom) > 25))) { dts_conv_failed(vs == VID_ERROR ? video_error() : "no picture after 25 s"); return; }
   if (P.dts.deferUntil) dts_defer_tick();
+  /* domar (0083): a conversion is taken the moment it is open, and one that the file's head or the TV's word on the
+     picture starts (Dolby Vision, HDR10 or SDR shown as Dolby Vision) starts the moment that is known: every frame in
+     the first minute, not with the rest of dts_tick once a second (each waited up to a second more; hls_conv_poll is
+     one short lock, the others return at their first test). After the betterstremio fork's #62 */
+  if (P.started && !P.failed && !P.isTrailer && !P.dts.deferUntil) {
+    if (P.dts.conv == 1) dts_conv_tick();
+    else if (!P.dts.conv && !P.dts.dvTried && !P.dts.fakeTried && now_() - P.openedAt < 60) { if (!(mkv_listed(mkv) && dv7_convert("read in the file's head")) && !dvhdr_convert()) dvsdr_convert(); }
+    vs = video_state(); }
   /* domar (0082): the stream's own load at a place, failed or ended before the TV said where it began (a TV that won't
      take the place, a link that now gives a clip shorter than the place): once more from the start, the jump as before */
   if ((vs == VID_ERROR || vs == VID_ENDED) && !P.failed && P.started && P.loadAt > 0 && P.loadAtDirect && !P.loadAtRetried) {
