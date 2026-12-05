@@ -13,6 +13,14 @@ void   video_set_live(int on);               /* the source is a live broadcast: 
 /* a stream that can't seek by itself (one continuous local conversion): each seek loads "<base>?t=<seconds>" again,
    times count from that moment, the length is durSec */
 void   video_load_timed(const char *base, double durSec);
+/* domar (0082): the same loads, asked to begin at sec: a film's resume place goes with its first load, instead of a
+   load at 0 and a seek once the picture is up. 1 asked; 0 this platform can't ask (it loaded from 0: the jump stays the
+   caller's). Weak defaults in player.c */
+int    video_load_at(const char *url, double sec);
+int    video_load_timed_at(const char *base, double durSec, double sec);
+/* domar (0082): the TV's first report of its time since the last load_at, once the picture plays: 1 (*t in seconds),
+   0 none yet, -1 nothing to check (no load_at, or a seek or another load came first) */
+int    video_start_report(double *t);
 void   video_unload(void);                   /* releases the decoder now */
 void   video_play(void);
 void   video_pause(void);

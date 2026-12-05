@@ -160,6 +160,7 @@ static struct {
   struct { char vid[SB_VID]; struct { char name[96]; Stream *items; BestFacts *f; int n, st, nf, came; unsigned tok; Mo ia; } g[16]; int ng, on, bg, bi; } srcs; /* st: 0 not asked, 1 asked (or came, its streams still being read: nf of n, came set), 2 shown, 3 came empty; ia: its rows fading in as they come; bg/bi: the best fit (-1 none) */
   /* subs */ SubEntry *ext; int next_; int nExt, extLoading; char curSub[SB_SUB_URL + 16]; struct { int list; char addon[64], lang[24]; } pick; Cue *cues; int ncues; double subDelay; VidTrack emb[16]; int nEmb; int autoSubDone; unsigned subReq; unsigned trSubTok; int locDone;
   int curAud; int autoAudDone; int didResume;
+  double loadAt; int loadAtDirect, loadAtRetried; /* domar (0082): the place the TV was asked to begin at, until its first report of the time says it did (resume_check); the stream's own load (not the converted one); its one load again from 0 */
   /* sound this TV can't decode (DTS, TrueHD): when the DTS track started playing, the codecs refused on this stream (error
      200), what was said */ struct { double playAt; char bad[4][16]; int nbad, said, gaveUp, switches;
     /* the sound converted on this device (hproxy): 0 no, 1 opening, 2 playing it; the file's audio track converted, the
@@ -307,6 +308,10 @@ static MkvSession *prev_src_pick(void) {
 static int pw_target(void) { const char *v = store_get("seekPreviewsWait", "80"); /* (on by default: 80 %) */ if (!strcmp(v, "true")) return 70; int n = atoi(v); return n >= 50 && n <= 100 ? n : 0; }
 static int pw_wanted(void) { return pw_target() > 0 && prev_enabled() && prev_available() && !P.adopt && !P.isTrailer && !P.isHls && !P.isP2p && !strncmp(P.url, "http", 4) && !live_title(); }
 __attribute__((weak)) void video_start_silent(int on) { (void)on; } /* (a platform without it: as before) */
+/* (domar 0082: a platform that can't ask the player for a place loads from 0, and the jump at the first picture stays) */
+__attribute__((weak)) int video_load_at(const char *u, double sec) { (void)sec; video_load(u); return 0; }
+__attribute__((weak)) int video_load_timed_at(const char *b, double d, double sec) { (void)sec; video_load_timed(b, d); return 0; }
+__attribute__((weak)) int video_start_report(double *t) { (void)t; return -1; }
 static void pw_end(const char *why) { if (!P.pw.on) return; P.pw.on = 0; video_start_silent(0); video_set_volume(100, 300); /* (its sound comes up softly as it starts) */ fprintf(stderr, "[player] previews first: %d %% of %d %% in %.1f s (%s), the film starts\n", sp_progress() < 0 ? 0 : sp_progress(), P.pw.target, now_() - P.pw.t0, why);
   status_apply(""); if (P.pw.held) { if (fabs(video_time() - P.pw.holdT) > 1) { fprintf(stderr, "[player] previews first: back to %.1f s where it waited (it had moved to %.1f s)\n", P.pw.holdT, video_time()); video_seek(P.pw.holdT); } video_play(); } } /* (it starts where it waited, never further on) */
 static void pw_tick(void) { if (!P.pw.on) return; VidState pv = video_state(); double now = now_(), el = now - P.pw.t0, pf = sp_progress_f(); int tg = P.pw.target;
@@ -446,7 +451,7 @@ static int wrong_file(void) {
 /* domar: Trakt hears of this film only: what plays when it is not (wrong_file) is never told, its end neither (at 0 %
    nothing is sent and the item is let go). Trakt marked the episode watched when the notice clip ran to its end */
 static void trakt_end(int ended) { if (wrong_file()) scrobble_player_end(0, dur(), 0); else scrobble_player_end(video_time(), dur(), ended); }
-static void save_progress(int push) { double d = dur(); if (!P.id[0] || P.isTrailer || d <= 0 || live_title() || getenv("SB_PLAY_NOSAVE")) return; if (wrong_file()) return; /* (a live broadcast: no place in Continue Watching, nothing to resume) */ /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
+static void save_progress(int push) { double d = dur(); if (!P.id[0] || P.isTrailer || d <= 0 || live_title() || getenv("SB_PLAY_NOSAVE")) return; if (wrong_file()) return; if (P.loadAt > 0) return; /* (domar 0082: the place asked of the TV not yet confirmed: the kept one stays) */ /* (a live broadcast: no place in Continue Watching, nothing to resume) */ /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
   ep_decide(); if (P.epState != 1) return; /* an earlier episode not watched long enough yet, or a special: the series keeps its place */
   int ep = episodic() && P.next.has && P.next.vid[0];
   if (P.marked && !ep) return; /* watched to the credits, nothing after it: out of Continue Watching (marking it set its place to the start) */
@@ -476,6 +481,52 @@ static void try_resume(void) {
   cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state"); if (!st) return;
   if (!strcmp(js_str(st, "video_id", ""), P.vid) && js_num(st, "timeOffset", 0) > 5000) { double sec = js_num(st, "timeOffset", 0) / 1000, d = js_num(st, "duration", 0) / 1000;
     if (!d || sec < d - 30) { video_seek(sec); char ft[32]; fmt_time(sec, ft, sizeof ft); snprintf(resumeMsg, sizeof resumeMsg, "%s%s", T("Resuming from "), ft); } } /* said as the picture comes up, not while it loads behind the art */
+}
+/* domar (0082): the place goes with the film's first load. The TV is asked to begin there (video_load_at) instead of
+   loading from 0, buffering, and then being flushed and asked again at the place once the picture is up: 1 to 3 s more
+   before the picture, and on a converted stream its first segment made for nothing (2026-11-25: a Dolby Vision resume
+   made segment 0 in 1-2.5 s, then the place). The place is the one try_resume would jump to, by the same rule:
+   another source's same moment, "Watch from the beginning" none, else the library's place of this very video (past 5 s,
+   not in its last 30 s). Trakt's pause (a share of a length the TV says only once loaded) and a live broadcast keep the
+   jump, as does a platform that can't ask. Whether the TV began there its first report of the time says (resume_check).
+   After the betterstremio fork's #57; here also for the converted stream */
+static int resume_place(double *sec, int *say) {
+  *sec = 0; *say = 0;
+  if (P.isTrailer || live_title() || P.startAt < 0) return 0;
+  if (P.startAt > 0) { *sec = P.startAt; return P.startAt <= 7 * 86400.0; } /* another source: the same moment (nothing said) */
+  if (lib_trakt_resume(P.id, P.vid) > 0) return 0;
+  cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state");
+  if (!st || strcmp(js_str(st, "video_id", ""), P.vid) || js_num(st, "timeOffset", 0) <= 5000) return 0;
+  double s = js_num(st, "timeOffset", 0) / 1000, d = js_num(st, "duration", 0) / 1000;
+  if ((d && s >= d - 30) || !(s <= 7 * 86400.0)) return 0;
+  *sec = s; *say = 1; return 1;
+}
+/* the stream's first load (start_video, after the file's head was waited for, the converted stream once open): at the
+   place when there is one; direct: the stream's own address (not the converted one) */
+static void load_resumed(const char *u, int timed, double durSec, int direct) {
+  double sec = 0; int say = 0;
+  if (!P.didResume && resume_place(&sec, &say)) {
+    if (timed ? video_load_timed_at(u, durSec, sec) : video_load_at(u, sec)) {
+      P.didResume = 1; P.loadAt = sec; P.loadAtDirect = direct;
+      if (say) { char ft[32]; fmt_time(sec, ft, sizeof ft); snprintf(resumeMsg, sizeof resumeMsg, "%s%s", T("Resuming from "), ft); }
+      fprintf(stderr, "[player] loading at %.0f s: the place goes with the load%s\n", sec, direct ? "" : " (the converted stream)"); }
+    return; } /* (a platform that can't ask has loaded from 0: try_resume jumps at the first picture) */
+  if (timed) video_load_timed(u, durSec); else video_load(u);
+}
+/* the TV's first report of its time, once the picture plays: far before the place (more than 30 s, or half of a place
+   under a minute) it began elsewhere (from 0: a TV that doesn't take the place), and gets the jump as before; a seek
+   meanwhile (the viewer's) ends the check; no report 3 s into the picture: taken as begun there. What is not the file
+   this place was kept in (wrong_file) plays from its start, as before. Until it is done the art stays up (the jump, if
+   one is needed, made behind it) and no place is kept */
+static void resume_check(void) {
+  if (P.loadAt <= 0 || !P.liveT0) return;
+  double t = 0; int r = video_start_report(&t);
+  if (r < 0) { P.loadAt = 0; return; }
+  if (r == 0) { if (now_() - P.liveT0 >= 3) { fprintf(stderr, "[player] no time from the TV 3 s into the picture: taken as begun at %.0f s\n", P.loadAt); P.loadAt = 0; } return; }
+  double at = P.loadAt; P.loadAt = 0;
+  if (wrong_file()) { resumeMsg[0] = 0; if (t > 1) video_seek(0); fprintf(stderr, "[player] the TV began at %.0f s of a file this place was not kept in: from its start\n", t); return; }
+  if (t < at - fmin(30, at / 2)) { fprintf(stderr, "[player] the TV began at %.0f s, not at %.0f s: the jump, as before\n", t, at); video_seek(at); }
+  else fprintf(stderr, "[player] the TV began at %.1f s (asked for %.0f s): no jump\n", t, at);
 }
 
 /* ---- subtitles ---- */
@@ -1253,7 +1304,7 @@ static void dts_conv_tick(void) {
     P.live = 0; P.liveT0 = 0; P.didResume = 0; P.startAt = at > 1 ? at : P.startAt; P.curAud = -1; P.infoKey[0] = 0;
     fprintf(stderr, "[dts] playing the converted stream (%s, %s; %s) from %.0f s\n", ci.indexed ? "segments" : "one stream", ci.vcodec, ci.path, at);
     P.dts.dvSeen = 0; P.dts.dvAt = 0;
-    if (ci.indexed) video_load(url); else video_load_timed(url, ci.dur);
+    P.loadAt = 0; load_resumed(url, !ci.indexed, ci.dur, 0); /* domar (0082): at its place, not from 0 and a jump once its first segment played */
     return;
   }
   if (P.dts.conv == 2 && P.dts.hevc && best_learned("hlsHevcOk") < 0) { /* HEVC in local HLS: plays here or not, learned once */
@@ -2335,14 +2386,14 @@ static void dts_defer_tick(void) {
     if (*want) for (int i = 0; i < m; i++) if (lang_match(ma[i].lang, want)) { ord = i; break; }
     if (dts_convert(ord, "known before loading")) return; }
   if (listed && dv7_convert("known before loading")) return;
-  video_load(P.url);
+  load_resumed(P.url, 0, 0, 1); /* domar (0082) */
 }
 static void start_video(void) {
   P.started = 1; P.isTrailer = !strcmp(P.type, "other"); P.isHls = strstr(P.url, ".m3u8") != NULL; P.liveStream = P.hlsVod = 0; liveTok++; for (int i = 0; i < LIVE_RELOADS; i++) liveRe[i] = -1e9;
   best_caps_probe(NULL, NULL); /* (once: kept) */
   video_start_silent(pw_wanted()); /* (to be held for its previews: it loads silent) */
   if (P.adopt) { fprintf(stderr, "[player] taking the preview's playback as it plays%s\n", adoptFull ? " (full screen already)" : ""); P.liveT0 = now_(); P.steadyAt = now_() - 1; growPending = !adoptFull; growAt = 0; planeAt = 0; memcpy(planeSent, growR, sizeof planeSent); } /* (it grows once the page under it is pictured) */ /* (already loaded and running) */
-  else if (dts_defer_wanted() || dv7_defer_wanted()) P.dts.deferUntil = now_() + 4; else video_load(P.url);
+  else if (dts_defer_wanted() || dv7_defer_wanted()) P.dts.deferUntil = now_() + 4; else load_resumed(P.url, 0, 0, 1); /* (domar 0082: at its place) */
   P.ps.on = ps_wanted(); P.ps.v = 0; P.ps.t0 = now_(); sp_verify_reset();
   if (P.ps.on) { double fs = P.st.size > 0 ? P.st.size : P.size; ps_want(P.type, P.id, P.vid, best_dur(P.meta, P.type), P.url, fs); ps_hold(1); fprintf(stderr, "[player] its seek previews from a copy 2.5x lighter if one proves the same cut (the film %.1f GB%s)\n", fs / 1e9, film_heavy() ? ", heavy" : ""); } else ps_cancel(); /* (a light film: its own keyframes; a copy made ahead stops, never beside it) */
   P.pw.on = pw_wanted(); P.pw.held = 0; P.pw.t0 = now_(); P.pw.target = pw_target(); P.pw.eta = 0; P.pw.shown = 0; P.pw.etaShown = 0; P.pw.lastF = -1; P.pw.made = 0; P.pw.slips = 0; P.pw.holdT = 0; P.pw.gainAt = now_(); if (P.pw.on) fprintf(stderr, "[player] previews first: waiting for %d %% of them, the film loading meanwhile (OK plays at once)\n", P.pw.target);
@@ -2353,7 +2404,7 @@ static void start_video(void) {
   asssubs_close(); if (mkv) { prevspike_stop(); sp_close(); mkv_close(mkv); mkv = NULL; }
   if (!P.isHls && !P.isTrailer && !strncmp(P.url, "http", 4)) { mkvWantCues = prev_enabled() && !P.isP2p && sp_may_make(); /* (seek previews want the index even with no text track; never for a torrent on a TV) */
     { char l[1100]; snprintf(l, sizeof l, "%s %s", P.st.filename, P.sname); for (char *q = l; *q; q++) *q = (char)tolower((unsigned char)*q); mkvExpectMkv = strstr(l, ".mkv") != NULL; } /* domar (0080): a notice clip through the link first is asked past */
-    mkv = mkv_open(P.url, P.startAt > 0 ? P.startAt : 0, P.isP2p); } /* not Matroska: it gives up after one small read */
+    { double rp = 0; int rs; if (!resume_place(&rp, &rs)) rp = 0; mkv = mkv_open(P.url, rp, P.isP2p); } } /* not Matroska: it gives up after one small read */ /* (domar 0082: the reader starts at the film's place too, as the TV does) */
   load_ext_subs(0); load_addon_subs(0); load_emb_tracks();
 }
 static char nextAlt[SB_URL_MAX];
@@ -2874,10 +2925,16 @@ void player_tick(float dt) {
   if (P.dts.conv == 2) { extern int app_behind(void); extern int app_focused(void); if (app_behind() || !app_focused() || video_live()) P.dts.waitFrom = now_(); } /* domar: without the focus too (something of the TV's over the app takes the decoder by policy: loaded again once the focus is back, video_webos.c policy_died). (0062): behind another app the TV takes the decoder and the stream is loaded again once back in front: its wait for a picture starts then, not at the conversion's start (it fell back to the plain file, SDR, at once) */
   if (P.dts.conv == 2 && !P.failed && (vs == VID_ERROR || (!video_live() && now_() - fmax(P.dts.convT0, P.dts.waitFrom) > 25))) { dts_conv_failed(vs == VID_ERROR ? video_error() : "no picture after 25 s"); return; }
   if (P.dts.deferUntil) dts_defer_tick();
+  /* domar (0082): the stream's own load at a place, failed or ended before the TV said where it began (a TV that won't
+     take the place, a link that now gives a clip shorter than the place): once more from the start, the jump as before */
+  if ((vs == VID_ERROR || vs == VID_ENDED) && !P.failed && P.started && P.loadAt > 0 && P.loadAtDirect && !P.loadAtRetried) {
+    fprintf(stderr, "[player] the load at %.0f s %s before the TV said where it began: again from the start, the jump as before\n", P.loadAt, vs == VID_ERROR ? "failed" : "ended");
+    P.loadAtRetried = 1; P.loadAt = 0; P.didResume = 0; P.live = 0; P.liveT0 = 0; P.errAt = 0; resumeMsg[0] = 0;
+    video_load(P.altTried && P.alt[0] ? P.alt : P.url); vs = video_state(); }
   if (vs == VID_ERROR && !P.failed && P.started && P.isP2p && !P.p2pRetried && p2p_moved_recently()) { /* the torrent's storage moved (a USB drive pulled out): the same stream once more, same moment */
     P.p2pRetried = 1; P.startAt = P.lastPos > 0 ? P.lastPos : 0; P.didResume = 0; P.live = 0; fprintf(stderr, "[player] stream error after the torrent storage moved: again at %.0f s\n", P.startAt); video_load(P.url); vs = video_state(); }
   if (vs == VID_ERROR && !P.failed && P.started && live_reload("stream error")) vs = video_state();
-  if (vs == VID_ERROR && !P.failed && P.started) { if (P.alt[0] && !P.altTried) { P.altTried = 1; fprintf(stderr, "[player] error, the fallback URL\n"); video_load(P.alt); } else { if (!P.errAt) P.errAt = now_(); if (!P.sizeTok || P.sizeAns || now_() - P.errAt > 4) fail(fail_reason()); } } /* the first URL failed: the same file the other way; the reason waits for the server's answer (4 s at most) */
+  if (vs == VID_ERROR && !P.failed && P.started) { if (P.alt[0] && !P.altTried) { P.altTried = 1; fprintf(stderr, "[player] error, the fallback URL\n"); if (P.loadAt > 0) { P.loadAt = 0; P.didResume = 0; } /* (domar 0082: a place never reached: the jump at its first picture) */ video_load(P.alt); } else { if (!P.errAt) P.errAt = now_(); if (!P.sizeTok || P.sizeAns || now_() - P.errAt > 4) fail(fail_reason()); } } /* the first URL failed: the same file the other way; the reason waits for the server's answer (4 s at most) */
   if (P.nx.tok && !P.nx.done && now_() >= P.nx.until) nx_finish();
   if (RF.want) rf_begin(); else if (RF.tok && now_() >= RF.until) rf_finish(); /* domar: the same file asked for again */
   if (P.metaRetryAt && now_() >= P.metaRetryAt) { P.metaRetryAt = 0; if (!P.next.has || !P.videos) ask_meta(); }
@@ -2895,8 +2952,9 @@ void player_tick(float dt) {
   if (P.liveT0 && !P.autoAudDone && now_() - P.liveT0 < 15) { static double aAt; if (now_() - aAt > 0.5) { aAt = now_(); auto_audio(); } } /* (the player may list the file's tracks a moment after the first picture: asked again until it has, 15 s at most) */
   if (!P.live && P.started && video_live()) { /* (P.started: this title's own stream asked for, as start_video says; before it, a picture still running is another's: Home's trailer while the best stream is chosen) */
     if (!P.liveT0) { P.liveT0 = now_(); P.steadyAt = 0; apply_aspect(); try_resume(); auto_audio(); load_emb_tracks(); }
+    resume_check(); /* domar (0082): where the TV began, before the art goes */
     int steady = (video_state() == VID_PLAYING || paused()) && !video_settling(); if (!steady) P.steadyAt = 0; else if (!P.steadyAt) P.steadyAt = now_();
-    if ((P.steadyAt && now_() - P.steadyAt > (P.quiet ? 0.06 : 0.35)) || now_() - P.liveT0 > 15) { /* (a channel switched to: up at its first frames) */ P.live = 1; pg_ask(); if (live_title()) live_reach_set(P.id, 1); /* (a channel: it really plays) */ fprintf(stderr, "[player] picture running after %.1f s\n", now_() - P.liveT0); kb_drop(0); /* (domar: it plays: the stream remembered now stands) */ if (resumeMsg[0]) { toast(resumeMsg, 2500, NULL); resumeMsg[0] = 0; }
+    if (((P.steadyAt && now_() - P.steadyAt > (P.quiet ? 0.06 : 0.35)) || now_() - P.liveT0 > 15) && P.loadAt <= 0) { /* (domar 0082: and the TV has said where it began: a jump, if one is needed, behind the art) */ /* (a channel switched to: up at its first frames) */ P.live = 1; pg_ask(); if (live_title()) live_reach_set(P.id, 1); /* (a channel: it really plays) */ fprintf(stderr, "[player] picture running after %.1f s\n", now_() - P.liveT0); kb_drop(0); /* (domar: it plays: the stream remembered now stands) */ if (resumeMsg[0]) { toast(resumeMsg, 2500, NULL); resumeMsg[0] = 0; }
       { static int tr; const char *e = getenv("SB_PLAY_TRAY"); if (e && !tr) { tr = 1; open_tray(!strcmp(e, "src") ? 2 : !strcmp(e, "eps") ? 1 : !strcmp(e, "aud") ? 3 : 4); } } } } /* (development: SB_PLAY_TRAY=src|eps|aud|subs opens that tray once the picture runs, for pictures of it) */
   if (!video_live()) P.liveT0 = 0;
   if (P.live && !P.skipsAsked && dur() > 0) load_skips(); /* once the length is known: segments are checked against it */

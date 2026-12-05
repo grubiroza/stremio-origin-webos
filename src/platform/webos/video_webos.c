@@ -80,6 +80,10 @@ static int surfW = 1920, surfH = 1080;
 static int seekWait; static Uint32 seekWaitAt; /* a seek sent, its seekDone not yet seen */
 static double seekTarget = -1; static Uint32 seekAt; static int seekRefusedTries; static Uint32 seekRetryAt;
 static struct { int on; double at; int aud, txt, pause; } resume; /* pause: paused again once loaded (a film that died behind another app, paused: #69) */
+/* domar (0082): video_load_at: the place the next load asks the TV to begin at (LG's media option
+   "transmission.playTime.start", in ms; repAsk the place to check, the converted stream's ?t= too), each taken by that
+   load only; and the TV's first report of its time once the picture plays after it (under mu; cut: a seek came first) */
+static double loadStart, repAsk; static struct { int want, have, cut; double t, asked; } startRep;
 extern int app_behind(void); /* core/away.c */
 extern int app_focused(void); /* core/away.c (domar) */
 /* domar: "VDEC / ADEC_BANDWIDTH resource is released by policy action" (600): the TV took the decoder for something of
@@ -291,6 +295,7 @@ static void hold_on(void) { hold = 1; lastCT = -1; holdAt = SDL_GetTicks() / 100
 static double pos_now(void);
 static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   (void)h; const char *p = lsPayload(m); if (!p) return true; if ((unsigned)(uintptr_t)ctx != session) return true;
+  int repSaid = 0; /* domar (0082) */
   { static Uint32 lastClock; int clock = strstr(p, "\"currentTime\"") || strstr(p, "\"bufferRange\"") || strstr(p, "streamingInfo") || strstr(p, "subtitlePosition");
     if (!clock || SDL_GetTicks() - lastClock > 30000 || strstr(p, "rror\"")) { if (clock) lastClock = SDL_GetTicks(); log_payload("ev", p); } } /* the clock events come every ~200 ms: one of them every 30 s in the log */
   pthread_mutex_lock(&mu);
@@ -320,9 +325,12 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     if (v >= 0 && seekTarget < 0 && !wait) { v /= 1000.0;
       if (hold && S.st != VID_BUFFERING && lastCT >= 0 && v - lastCT > 0.05 && v - lastCT < 2) hold = 0; /* the picture runs again (moving on as playback does, not a jump) */
       if (timed.on) v += timed.off;
-      lastCT = v; S.pos = v; posAt = SDL_GetTicks() / 1000.0; } }
+      lastCT = v; S.pos = v; posAt = SDL_GetTicks() / 1000.0;
+      if (startRep.want && !startRep.have && !startRep.cut && S.live) { startRep.have = 1; startRep.t = v; repSaid = 1; } } } /* domar (0082): the first once the picture plays */
   { double v = num_of(p, "\"duration\":"); if (timed.on) S.dur = timed.dur; else if (v > 0) S.dur = v / 1000.0; }
+  double ra = startRep.asked, rt = startRep.t;
   pthread_mutex_unlock(&mu);
+  if (repSaid) fprintf(stderr, "[video] the TV's first time after the load at %.0f s: %.1f s\n", ra, rt);
   return true;
 }
 static void start_load(void);
@@ -417,7 +425,7 @@ int video_init(const char *ignored) {
   return 1;
 }
 static void stop_session(void) {
-  pthread_mutex_lock(&mu); char mid[64]; snprintf(mid, sizeof mid, "%s", S.mediaId); session++; memset(&S, 0, sizeof S); S.st = VID_IDLE; S.curTxt = -1; pthread_mutex_unlock(&mu);
+  pthread_mutex_lock(&mu); char mid[64]; snprintf(mid, sizeof mid, "%s", S.mediaId); session++; memset(&S, 0, sizeof S); S.st = VID_IDLE; S.curTxt = -1; startRep.want = 0; pthread_mutex_unlock(&mu);
   seekTarget = -1; seekRefusedTries = 0; seekRetryAt = 0; seekWait = 0; hold = 0; lastCT = -1;
   if (mid[0]) { char b[128]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\"}", mid); call("unload", b, NULL, NULL); }
 }
@@ -430,8 +438,10 @@ static int hls_address(const char *u) {
   return (n > 5 && !strncasecmp(u + n - 5, ".m3u8", 5)) || (n > 4 && !strncasecmp(u + n - 4, ".m3u", 4)) || strstr(u, ".m3u8") != NULL;
 }
 static void start_load(void) {
+  double ls = loadStart, ra = repAsk; loadStart = 0; repAsk = 0; /* domar (0082): this load's only */
   if (!ready && !video_init(NULL)) { pthread_mutex_lock(&mu); S.st = VID_ERROR; S.error = 1; snprintf(S.err, sizeof S.err, "no media service"); pthread_mutex_unlock(&mu); return; }
-  stop_session(); txtPending = -2; pthread_mutex_lock(&mu); S.st = VID_LOADING; S.curTxt = -1; if (timed.on) { S.pos = timed.off; S.dur = timed.dur; } pthread_mutex_unlock(&mu); unsigned mine = session;
+  stop_session(); txtPending = -2; pthread_mutex_lock(&mu); S.st = VID_LOADING; S.curTxt = -1; if (timed.on) { S.pos = timed.off; S.dur = timed.dur; } else if (ls > 0) S.pos = ls; /* (domar: the place asked is the time shown until the TV reports its own) */
+  startRep.want = ra > 0; startRep.have = 0; startRep.cut = 0; startRep.asked = ra; startRep.t = 0; pthread_mutex_unlock(&mu); unsigned mine = session;
   pthread_mutex_lock(&planeMu); cropSX = -1; noCrop = 0; pthread_mutex_unlock(&planeMu);
   char payload[8192 + 512]; const char *win = expWin[0] ? expWin : "window_id_dummy";
   static int forceType = -1; if (forceType < 0) forceType = getenv("SB_HLS_TYPE") != NULL; /* development: the HLS name on webOS 3/4 too (an HLS film failed there at once with 601) */
@@ -441,7 +451,8 @@ static void start_load(void) {
   const char *c = url; for (; *c && uo + 7 < sizeof uj; c++) { unsigned char ch = (unsigned char)*c;
     if (ch == '"' || ch == '\\') { uj[uo++] = '\\'; uj[uo++] = (char)ch; } else if (ch < 0x20) uo += (size_t)snprintf(uj + uo, sizeof uj - uo, "\\u%04x", ch); else uj[uo++] = (char)ch; }
   uj[uo] = 0;
-  int n = snprintf(payload, sizeof payload, "{\"payload\":{%s\"option\":{\"useSeekableRanges\":true,\"appId\":\"%s\",\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"%s\",\"type\":\"media\"}", tr, SB_APP_ID, win, uj);
+  char so[96] = ""; if (ls > 0) { snprintf(so, sizeof so, "\"transmission\":{\"playTime\":{\"start\":%lld}},", (long long)(ls * 1000)); fprintf(stderr, "[video] the load asks the TV to begin at %.0f s\n", ls); } /* domar (0082): inside "option", where LG's media option has it */
+  int n = snprintf(payload, sizeof payload, "{\"payload\":{%s\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\",\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"%s\",\"type\":\"media\"}", tr, so, SB_APP_ID, win, uj);
   if (*c || n >= (int)sizeof payload) { pthread_mutex_lock(&mu); S.st = VID_ERROR; S.error = 1; snprintf(S.err, sizeof S.err, "address too long"); pthread_mutex_unlock(&mu); return; }
   if (expWin[0]) apply_plane(); /* the exported window gets its frame and place before the load */
   if (!call("load", payload, on_load, (void *)(uintptr_t)mine)) { pthread_mutex_lock(&mu); S.st = VID_ERROR; S.error = 1; snprintf(S.err, sizeof S.err, "no media service"); pthread_mutex_unlock(&mu); }
@@ -457,6 +468,17 @@ void video_load(const char *u) { liveSrc = 0; resume.on = 0; resume.pause = 0; t
 void video_load_timed(const char *base, double durSec) { resume.pause = 0;
   resume.on = 0; timed.on = 1; timed.off = 0; timed.dur = durSec; snprintf(timed.base, sizeof timed.base, "%s", base); snprintf(url, sizeof url, "%s?t=0", base); start_load();
 }
+/* domar (0082): a film's first load at its resume place. The TV is asked to begin there; whether it did, its first
+   report of the time says (video_start_report). The converted stream that can't seek by itself simply starts there
+   (?t=, as its seeks do). Over a week is no place: from 0 */
+static int place_ok(double sec) { return sec > 0 && sec <= 7 * 86400.0; }
+int video_load_at(const char *u, double sec) { int ok = place_ok(sec); loadStart = repAsk = ok ? sec : 0; video_load(u); return ok; }
+int video_load_timed_at(const char *base, double durSec, double sec) {
+  if (!place_ok(sec)) { video_load_timed(base, durSec); return 0; }
+  resume.pause = 0; resume.on = 0; timed.on = 1; timed.off = sec; timed.dur = durSec; snprintf(timed.base, sizeof timed.base, "%s", base); snprintf(url, sizeof url, "%s?t=%.3f", base, sec);
+  fprintf(stderr, "[video] the converted stream from %.0f s\n", sec); repAsk = sec; start_load(); return 1;
+}
+int video_start_report(double *t) { pthread_mutex_lock(&mu); int r = !startRep.want || startRep.cut ? -1 : startRep.have ? 1 : 0; if (r == 1) *t = startRep.t; pthread_mutex_unlock(&mu); return r; }
 static void simple(const char *method) { char mid[64]; pthread_mutex_lock(&mu); snprintf(mid, sizeof mid, "%s", S.mediaId); pthread_mutex_unlock(&mu); if (!mid[0]) return; char b[160]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\"}", mid); call(method, b, NULL, NULL); }
 void video_play(void) { resume.pause = 0; pthread_mutex_lock(&mu); S.pausedByUs = 0; if (S.st == VID_PAUSED) { S.st = VID_PLAYING; S.pos = pos_now(); posAt = SDL_GetTicks() / 1000.0; S.playing = 1; } pthread_mutex_unlock(&mu); simple("play"); acb_play_state(0); }
 /* the stream's own volume (0-100), reached over easeMs (the media service's own ease: no steps of ours) */
@@ -471,7 +493,7 @@ void video_set_volume(int pct, int easeMs) {
 void video_pause(void) { pthread_mutex_lock(&mu); S.pos = pos_now(); posAt = SDL_GetTicks() / 1000.0; S.playing = 0; S.pausedByUs = 1; S.st = VID_PAUSED; pthread_mutex_unlock(&mu); simple("pause"); acb_play_state(1); } /* (the time no longer guessed on from here: only the TV's own reports move it, so a pause it ignores shows) */
 /* presses add up: the shown position moves at once, the pipeline gets one seek 350 ms after the last (four
    seeks in under a second were followed by a dead pipeline) */
-void video_seek(double sec) { if (sec < 0) sec = 0; pthread_mutex_lock(&mu); S.pos = sec; posAt = SDL_GetTicks() / 1000.0; hold_on(); pthread_mutex_unlock(&mu); seekTarget = sec; seekAt = SDL_GetTicks() + 350; }
+void video_seek(double sec) { if (sec < 0) sec = 0; pthread_mutex_lock(&mu); S.pos = sec; posAt = SDL_GetTicks() / 1000.0; hold_on(); if (startRep.want && !startRep.have) startRep.cut = 1; /* (domar 0082: the TV's next time is this seek's, not where the load began) */ pthread_mutex_unlock(&mu); seekTarget = sec; seekAt = SDL_GetTicks() + 350; }
 static void seek_now(double sec) {
   if (timed.on) { /* the stream starts again from there, with the tracks it had */
     pthread_mutex_lock(&mu); int aud = S.curAud, txt = S.curTxt; pthread_mutex_unlock(&mu);
