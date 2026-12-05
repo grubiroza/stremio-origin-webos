@@ -145,7 +145,7 @@ static struct {
   int ended; double endGoAt; double metaRetryAt; int wrong; /* domar: 1 what plays is not this film (wrong_file), -1 it is, 0 not known yet */
   /* the paused screensaver, the file size, the picture size */
   double liveT0, steadyAt; /* the first frame came / playing steadily since */
-  int ssOn; double ssAt, ssCheckAt, lastAct; double size; char sizeTxt[24]; unsigned sizeTok; int httpSt, sizeAns, canNext; double errAt; int lastVw, lastVh; double aspRefreshAt;
+  int ssOn; double ssAt, ssCheckAt, lastAct; double size; char sizeTxt[24]; unsigned sizeTok, sizeReq; int httpSt, sizeAns, canNext; double errAt; int lastVw, lastVh; double aspRefreshAt;
   /* the pointer: the time bubble over the bar */ int hvOn, barDown; float hvP; Mo hvA;
   int extTry, embKnown, embWaitOver, sameWaitOver; double extRetryAt, embWaitAt, sameWaitAt; /* sameWait: a show's addon file, its addon's list awaited (10 s at most) */
   int prefWaitOver; double prefWaitAt; /* domar: the preferred subtitle addon's answer awaited (10 s at most) */
@@ -2364,10 +2364,24 @@ static void on_meta(cJSON *m, void *ud) {
   if (P.meta) cJSON_Delete(P.meta); P.meta = cJSON_Duplicate(m, 1); fill_from_meta(); if (P.started) build_btns();
 }
 static void ask_meta(void) { metaTok++; if (!metaTok) metaTok++; sb_meta(P.type, P.id, on_meta, (void *)(uintptr_t)metaTok); }
-static void on_size(int st, const unsigned char *body, size_t len, void *ud) {
-  (void)len; if (!P.open || (unsigned)(uintptr_t)ud != P.sizeTok) return; P.sizeAns = 1; P.httpSt = st; if (st >= 400) fprintf(stderr, "[player] the stream's server answers %d\n", st); if (st <= 0) return; double b = atof((const char *)body); if (b <= 0) return; P.size = b;
-  char n[16]; if (b >= 1e9) { snprintf(n, sizeof n, "%.*f", b >= 1e10 ? 0 : 1, b / 1e9); snprintf(P.sizeTxt, sizeof P.sizeTxt, "%s", T1("{n} GB", "n", n)); } else { snprintf(n, sizeof n, "%d", (int)(b / 1e6 + 0.5)); snprintf(P.sizeTxt, sizeof P.sizeTxt, "%s", T1("{n} MB", "n", n)); }
+static void set_size(double b) { P.size = b; char n[16];
+  if (b >= 1e9) { snprintf(n, sizeof n, "%.*f", b >= 1e10 ? 0 : 1, b / 1e9); snprintf(P.sizeTxt, sizeof P.sizeTxt, "%s", T1("{n} GB", "n", n)); } else { snprintf(n, sizeof n, "%d", (int)(b / 1e6 + 0.5)); snprintf(P.sizeTxt, sizeof P.sizeTxt, "%s", T1("{n} MB", "n", n)); }
 }
+static void on_size(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len; if (st < 0 || !P.open || (unsigned)(uintptr_t)ud != P.sizeTok) return; P.sizeReq = 0; P.sizeAns = 1; P.httpSt = st; if (st >= 400) fprintf(stderr, "[player] the stream's server answers %d\n", st); if (st <= 0) return; double b = atof((const char *)body); if (b > 0 && !P.size) set_size(b);
+}
+/* domar (0084): the stream's size and its server's answer from the file reader's first read of the link (mkv_open reads
+   its head at the start anyway), not from a request of the player's own beside it: one hit on the link fewer as a film
+   starts (an addon's link that makes or unlocks the debrid file on each hit counted it too). Only when a failure needs
+   the server's answer and the reader has none yet is the link asked, once, then (ask_status). After the betterstremio
+   fork's #62 */
+static void size_from_reader(void) { long long sz; int st; if (mkv && mkv_head_answer(mkv, &sz, &st) && sz > 0 && (double)sz != P.size) set_size((double)sz); } /* (a link asked again past a notice clip, mkvsubs 0080: the film's own size then) */
+static int status_from_reader(void) { long long sz; int st; if (!mkv || !mkv_head_answer(mkv, &sz, &st)) return 0; P.sizeAns = 1; P.httpSt = st; if (st >= 400) fprintf(stderr, "[player] the stream's server answers %d\n", st); return 1; }
+static void ask_status(void) {
+  if (P.sizeTok || P.isHls || P.isTrailer || P.isP2p || strncmp(P.url, "http", 4)) return;
+  static unsigned szTok; if (!++szTok) szTok++; P.sizeTok = szTok; /* (what fail_reason reads as "an http stream whose server's answer was asked for") */
+  if (!status_from_reader()) P.sizeReq = net_size(P.url, on_size, (void *)(uintptr_t)P.sizeTok); }
+static void status_wait(void) { if (!P.sizeTok || P.sizeAns) return; if (status_from_reader() && P.sizeReq) { net_cancel(P.sizeReq); P.sizeReq = 0; } }
 /* A stream whose text names only TrueHD, or only DTS on a TV seen failing it: the TV is not given it until the file's
    tracks are read (the subtitle reader's head read, a moment): a track it plays is chosen once it lists them, else the
    conversion starts without a silent first try. Every other stream loads at once, as always */
@@ -2400,7 +2414,8 @@ static void start_video(void) {
   live_probe(); /* (after the load: video_set_live holds for this source) */
   build_btns(); if (!P.adopt) apply_aspect(); P.res = res_of(P.sname);
   if ((episodic() || (strcmp(P.type, "movie") && strcmp(P.type, "other") && strcmp(P.vid, P.id))) && !P.isTrailer && (!P.next.has || !P.videos)) { ask_meta(); P.metaRetryAt = now_() + 20; }
-  if (!P.isHls && !P.isTrailer && !strncmp(P.url, "http", 4)) { static unsigned szTok; P.sizeTok = ++szTok; net_size(P.url, on_size, (void *)(uintptr_t)P.sizeTok); } /* asked once per stream */
+  /* (domar 0084: no request of the player's own for the stream's size and its server's answer: the file reader's first
+     read below gives both, size_from_reader / ask_status) */
   asssubs_close(); if (mkv) { prevspike_stop(); sp_close(); mkv_close(mkv); mkv = NULL; }
   if (!P.isHls && !P.isTrailer && !strncmp(P.url, "http", 4)) { mkvWantCues = prev_enabled() && !P.isP2p && sp_may_make(); /* (seek previews want the index even with no text track; never for a torrent on a TV) */
     { char l[1100]; snprintf(l, sizeof l, "%s %s", P.st.filename, P.sname); for (char *q = l; *q; q++) *q = (char)tolower((unsigned char)*q); mkvExpectMkv = strstr(l, ".mkv") != NULL; } /* domar (0080): a notice clip through the link first is asked past */
@@ -2475,7 +2490,7 @@ static void on_p2p(void *ud, const char *url, const char *err, uint64_t size) {
   P.resolving = 0;
   if (!url) { fail(err ? err : T("No peers found for this torrent")); return; }
   snprintf(P.url, sizeof P.url, "%s", url); P.isP2p = 1; set_status("");
-  if (size) { P.size = (double)size; char n[16]; if (P.size >= 1e9) { snprintf(n, sizeof n, "%.*f", P.size >= 1e10 ? 0 : 1, P.size / 1e9); snprintf(P.sizeTxt, sizeof P.sizeTxt, "%s", T1("{n} GB", "n", n)); } else { snprintf(n, sizeof n, "%d", (int)(P.size / 1e6 + 0.5)); snprintf(P.sizeTxt, sizeof P.sizeTxt, "%s", T1("{n} MB", "n", n)); } }
+  if (size) set_size((double)size);
   start_video();
 }
 static void on_yt(const Trailer *t, const char *err, void *ud) {
@@ -2933,6 +2948,7 @@ void player_tick(float dt) {
     if (P.dts.conv == 1) dts_conv_tick();
     else if (!P.dts.conv && !P.dts.dvTried && !P.dts.fakeTried && now_() - P.openedAt < 60) { if (!(mkv_listed(mkv) && dv7_convert("read in the file's head")) && !dvhdr_convert()) dvsdr_convert(); }
     vs = video_state(); }
+  if (P.started && !P.isTrailer) size_from_reader(); /* domar (0084): the moment the reader's first read has it (the seek previews key on it) */
   /* domar (0082): the stream's own load at a place, failed or ended before the TV said where it began (a TV that won't
      take the place, a link that now gives a clip shorter than the place): once more from the start, the jump as before */
   if ((vs == VID_ERROR || vs == VID_ENDED) && !P.failed && P.started && P.loadAt > 0 && P.loadAtDirect && !P.loadAtRetried) {
@@ -2942,7 +2958,7 @@ void player_tick(float dt) {
   if (vs == VID_ERROR && !P.failed && P.started && P.isP2p && !P.p2pRetried && p2p_moved_recently()) { /* the torrent's storage moved (a USB drive pulled out): the same stream once more, same moment */
     P.p2pRetried = 1; P.startAt = P.lastPos > 0 ? P.lastPos : 0; P.didResume = 0; P.live = 0; fprintf(stderr, "[player] stream error after the torrent storage moved: again at %.0f s\n", P.startAt); video_load(P.url); vs = video_state(); }
   if (vs == VID_ERROR && !P.failed && P.started && live_reload("stream error")) vs = video_state();
-  if (vs == VID_ERROR && !P.failed && P.started) { if (P.alt[0] && !P.altTried) { P.altTried = 1; fprintf(stderr, "[player] error, the fallback URL\n"); if (P.loadAt > 0) { P.loadAt = 0; P.didResume = 0; } /* (domar 0082: a place never reached: the jump at its first picture) */ video_load(P.alt); } else { if (!P.errAt) P.errAt = now_(); if (!P.sizeTok || P.sizeAns || now_() - P.errAt > 4) fail(fail_reason()); } } /* the first URL failed: the same file the other way; the reason waits for the server's answer (4 s at most) */
+  if (vs == VID_ERROR && !P.failed && P.started) { if (P.alt[0] && !P.altTried) { P.altTried = 1; fprintf(stderr, "[player] error, the fallback URL\n"); if (P.loadAt > 0) { P.loadAt = 0; P.didResume = 0; } /* (domar 0082: a place never reached: the jump at its first picture) */ video_load(P.alt); } else { if (!P.errAt) { P.errAt = now_(); ask_status(); } else status_wait(); /* (domar 0084) */ if (!P.sizeTok || P.sizeAns || now_() - P.errAt > 4) fail(fail_reason()); } } /* the first URL failed: the same file the other way; the reason waits for the server's answer (4 s at most) */
   if (P.nx.tok && !P.nx.done && now_() >= P.nx.until) nx_finish();
   if (RF.want) rf_begin(); else if (RF.tok && now_() >= RF.until) rf_finish(); /* domar: the same file asked for again */
   if (P.metaRetryAt && now_() >= P.metaRetryAt) { P.metaRetryAt = 0; if (!P.next.has || !P.videos) ask_meta(); }

@@ -20,6 +20,9 @@ MkvSession *mkv_open(const char *url, double startPos, int p2p);
 MkvSession *mkv_open_keys(const char *url); /* another copy of a film: its keyframe index and video track only (seek previews from it) */
 void mkv_close(MkvSession *s);                       /* the thread stops and frees itself */
 int  mkv_state(MkvSession *s);
+/* domar (0084): 1 once the file's first read through the link has an answer: its HTTP status and the file's size (0
+   when not said). The player takes the size and a failure's reason from it, with no request of its own */
+int  mkv_head_answer(MkvSession *s, long long *size, int *status);
 const char *mkv_error(MkvSession *s);
 int  mkv_listed(MkvSession *s);                      /* 1 once the file's tracks are read (they can be listed and chosen) */
 int  mkv_tracks(MkvSession *s, MkvTrack *out, int max);

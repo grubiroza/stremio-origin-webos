@@ -132,6 +132,7 @@ struct MkvSession {
   struct { long long cl; double t; } *scanned; int nscanned, capscanned;
   long long *seen; int nseen, capseen;
   struct { int tried, hit, miss, off, nd, ne; float dur[16]; long err[16]; long bytes; } aim; /* keyframes read where they most likely lie (no place in the index): how well that goes in this file */
+  int headHave, headDone, headSt; long long headTotal; /* domar (0084): the file's first read through the link: its HTTP status and the file's size (headDone: a 2xx came; asked again past a notice clip: anew) */
 };
 
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -144,6 +145,7 @@ static int range_with(MkvSession *s, NetRange *net, long long start, long len, u
     unsigned char *b; long g; long long t; int st;
     int kr = net != s->net && s->keyUrl; /* (a preview's read: the engine's low-priority address, a piece may take a while) */
     err = net_range_get(net, kr ? s->keyUrl : s->url, start + have, len - have, &b, &g, &t, &st, kr ? 60000 : TIMEOUT_MS);
+    if (net == s->net && !s->headDone && st > 0) { pthread_mutex_lock(&s->mu); if (!s->headDone) { s->headHave = 1; s->headSt = st; if (t > 0) s->headTotal = t; s->headDone = st >= 200 && st < 300; } pthread_mutex_unlock(&s->mu); } /* domar (0084): the player's answer from the link (no request of its own) */
     if (t > 0) tot = t;
     if (g > 0) { memcpy(acc + have, b, g); have += g; empty = 0; free(b); } else empty++;
     if (have >= len || (tot > 0 && start + have >= tot)) { err = NR_OK; break; }
@@ -838,7 +840,7 @@ static void *session_main(void *arg) { plat_thread_background(5);
        Vision. Asked through the link again, twice at most (2 s, then 4 s later) */
     if (e == -1 && s->expectMkv && !s->p2p && asks < 2 && (!ledBefore || pass)) { asks++;
       fprintf(stderr, "[mkv] not Matroska through the link, though the stream's name says it is: asked again in %d s\n", asks * 2);
-      net_range_forget(s->net, s->url); wait_for(s, asks * 2.0); if (s->dead) goto out; continue; }
+      net_range_forget(s->net, s->url); lock(s); s->headDone = 0; unlock(s); /* (0084: the next answer is the link's own again) */ wait_for(s, asks * 2.0); if (s->dead) goto out; continue; }
     if (e != -1 || !ledBefore || pass) break;
     /* domar: no Matroska at the place learnt before, though that place answered: it may hold something else than where
        the link leads now. Seen 2026-11-29: the next episode's previews, made ahead at 80 %, followed its debrid link
@@ -846,7 +848,7 @@ static void *session_main(void *arg) { plat_thread_background(5);
        no Matroska, and the film played straight from the TV without its Dolby Vision (the TV itself, asking the link,
        got the file). The link is asked again, once */
     fprintf(stderr, "[mkv] not Matroska where the link led before: asked through the link again\n");
-    net_range_forget(s->net, s->url);
+    net_range_forget(s->net, s->url); lock(s); s->headDone = 0; unlock(s); /* (0084) */
   }
   if (e == -1 && (mkvWantCues || s->keysOnly) && !s->dead) mp4_load(s); /* (an MP4: its keyframes for the seek previews; its subtitles stay the player's) */
   if (e) { fallback(s, e == -1 ? "notmkv" : e == -2 ? "notracks" : errname(e)); goto out; }
@@ -938,6 +940,7 @@ void mkv_close(MkvSession *s) {
   if (last) session_free(s); /* else the thread frees it after its current read */
 }
 int mkv_state(MkvSession *s) { if (!s) return MKV_FALLBACK; lock(s); int v = s->state; unlock(s); return v; }
+int mkv_head_answer(MkvSession *s, long long *size, int *status) { if (!s) return 0; lock(s); int h = s->headHave; if (h) { *size = s->headTotal; *status = s->headSt; } unlock(s); return h; } /* domar (0084) */
 const char *mkv_error(MkvSession *s) { return s ? s->err : "none"; }
 int mkv_tracks(MkvSession *s, MkvTrack *out, int max) {
   if (!s) return 0; lock(s); int n = 0;
