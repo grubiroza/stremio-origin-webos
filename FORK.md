@@ -222,6 +222,18 @@ stream out.
 | [5d580ad](https://github.com/grubiroza/stremio-origin-webos/commit/5d580ad06515f7da5076a7199a0e8b83ada4ab3e) | the converter's answer is read every frame while it opens, and the conversions that start from the file's head or the TV's word on the picture are decided every frame in a stream's first minute (once a second before: up to a second each). Tried on the C9: the converted stream loaded the moment the converter opened (0.84 s later before) |
 | [5ed8820](https://github.com/grubiroza/stremio-origin-webos/commit/5ed8820141814b3392a17b8be6a3f65fa1c5f386) | the stream's size and its server's answer come from the file reader's first read of the link, not from a request of the player's own as a film starts (a link that unlocks the debrid file on each hit took two); only a stream that fails before the reader has an answer asks the link, then. Tried on the C9: the same sizes as before; a dead link's reason said at once |
 
+## Changes of 2026-12-08 (not reported yet)
+
+Auto-sync keeps a subtitle in sync over the whole film, not only where it was pressed: the speed (24 / 23.976) comes
+from checks far apart instead of being guessed from the minutes one check reads, the app checks again by itself every
+15 minutes of film, a whole other subtitle made for the file shows where this one jumps, a subtitle picked by hand is
+checked too, and the one made for the file is marked Best. The idea for the last two came from the official app's
+Auto Sync (Tech Update #92, 2026-12-07), whose own workings are not published.
+
+| Commit | What |
+|---|---|
+| [d71068e](https://github.com/grubiroza/stremio-origin-webos/commit/d71068e223df3e9b8e7ad731f50ff675b7f002bd) | the answer is a map (one speed, stretches with their own shift); near the playhead a ratio is tried only where it moves the lines 0.6 s or more over the stretch matched (24 / 23.976 never, the big ratios always); each check is a point, the map is the one the points ask for, and a check is made again by itself 15 minutes of film from every point (playing on or after a seek); against a whole subtitle made for the file the film is matched every 150 s and the jumps found with the line they start at; the quiet check also for a subtitle picked by hand and for files with tracks of their own in other languages; Best marks in the lists. `tests/subsync` (made-up films with known answers, and a mode for two real subtitles). Tried on the C9 |
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
