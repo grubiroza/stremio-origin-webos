@@ -71,8 +71,8 @@ int dvts_sdr_preset(int bright, int *white, int *peak) { /* domar (0057): 0 whit
   int i = bright > 0 && DVS_SDR_N > 1 ? 1 : 0; if (white) *white = DVS_SDR[i].white; if (peak) *peak = DVS_SDR[i].peak; return i;
 }
 DvTs *dvts_new_sdr(int bright, int avc, int level, const DvtsCarry *carry, dvts_out out, void *ud) {
-  int i = dvts_sdr_preset(bright, NULL, NULL); const DvsSdrRpu *r = avc ? &DVS_SDR8[i < DVS_SDR8_N ? i : 0] : &DVS_SDR[i]; /* domar (0060): H.264 = profile 9 */
-  return dvts_make(r->key, r->keyN, r->next, r->nextN, avc ? 9 : 8, avc ? 0x1B : 0x24, 2, level, carry, out, ud);
+  int i = dvts_sdr_preset(bright, NULL, NULL); const DvsSdrRpu *r = avc ? &DVS_SDR8[i < DVS_SDR8_N ? i : 0] : &DVS_SDR[i]; /* domar (0060): H.264 = profile 9; (0088) 2: HEVC Main (8-bit), profile 8 with the 8-bit RPU */
+  return dvts_make(r->key, r->keyN, r->next, r->nextN, avc == 1 ? 9 : 8, avc == 1 ? 0x1B : 0x24, 2, level, carry, out, ud);
 }
 void dvts_free(DvTs *f) { if (!f) return; free(f->pend); free(f->ob); free(f); }
 void dvts_stats(const DvTs *f, long *rpus, long *pmts, long *odd) { *rpus = f->rpus; *pmts = f->pmts; *odd = f->odd; }

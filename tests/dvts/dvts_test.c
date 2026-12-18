@@ -2,8 +2,9 @@
    filter as the converter's output would, cut into n pieces handed on with the carry (as the segments are), and is
    written out for ffmpeg / dovi_tool to read back.
      zig cc -std=c11 -Isrc tests/dvts/dvts_test.c src/core/dvts.c -o build/dvts_test.exe
-     build/dvts_test.exe <in.ts> <out.ts> <sdr|sdr8|hdr10> [pieces] [bright]
-   (domar 0060: sdr8 = an H.264 TS as profile 9; an out name holding %d: each piece its own file, as segments) */
+     build/dvts_test.exe <in.ts> <out.ts> <sdr|sdr8|sdr8h|hdr10> [pieces] [bright]
+   (domar 0060: sdr8 = an H.264 TS as profile 9; an out name holding %d: each piece its own file, as segments)
+   (domar 0088: sdr8h = an HEVC Main (8-bit) TS as profile 8 with the 8-bit RPU) */
 #include "core/dvts.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,12 +13,12 @@
 static int put(void *ud, const unsigned char *p, int n) { return fwrite(p, 1, (size_t)n, (FILE *)ud) == (size_t)n ? n : -1; }
 
 int main(int argc, char **argv) {
-  if (argc < 4) { fprintf(stderr, "usage: dvts_test in.ts out.ts sdr|sdr8|hdr10 [pieces] [bright]\n"); return 2; }
+  if (argc < 4) { fprintf(stderr, "usage: dvts_test in.ts out.ts sdr|sdr8|sdr8h|hdr10 [pieces] [bright]\n"); return 2; }
   int each = strstr(argv[2], "%d") != NULL; char on[1024]; snprintf(on, sizeof on, argv[2], 0);
   FILE *in = fopen(argv[1], "rb"), *out = fopen(on, "wb"); if (!in || !out) { perror("open"); return 2; }
   fseek(in, 0, SEEK_END); long n = ftell(in); fseek(in, 0, SEEK_SET);
   unsigned char *b = malloc((size_t)n); if (!b || fread(b, 1, (size_t)n, in) != (size_t)n) { fprintf(stderr, "read\n"); return 2; }
-  int pieces = argc > 4 ? atoi(argv[4]) : 1, bright = argc > 5 ? atoi(argv[5]) : 0, avc = !strcmp(argv[3], "sdr8"), sdr = avc || !strcmp(argv[3], "sdr");
+  int pieces = argc > 4 ? atoi(argv[4]) : 1, bright = argc > 5 ? atoi(argv[5]) : 0, avc = !strcmp(argv[3], "sdr8") ? 1 : !strcmp(argv[3], "sdr8h") ? 2 : 0, sdr = avc || !strcmp(argv[3], "sdr");
   long pkts = n / 188; DvtsCarry carry = DVTS_CARRY0; long ra = 0, pa = 0, oa = 0;
   /* the pieces start where the converter's segments do: at a keyframe's first packet (the PID with the most packets is
      the video; its start with the random access indicator), the nearest after an even share */

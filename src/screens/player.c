@@ -1312,8 +1312,8 @@ static int dvhdr_convert(void) {
 /* domar (0057): an SDR film shown as Dolby Vision (Settings > Playback > "Dolby Vision for SDR": Off / On / Brighter).
    Once the TV says the file plays as SDR ("none"), an HEVC Main 10 picture in Matroska with no Dolby Vision of its own
    goes the HDR10 way above, its RPU mapping the SDR signal (BT.709, gamma 2.4) into PQ: white at 203 nits, Brighter
-   spreads the highlights above it up to ~500 (dvsdr_rpu.h). The descriptor says the base layer is SDR. Not for 8-bit
-   HEVC (profile 8 wants a 10-bit base); its own lesson ("dvSdrHls"). Proven by hand on this TV (LG C9) 2026-11-28: a 4K
+   spreads the highlights above it up to ~500 (dvsdr_rpu.h). The descriptor says the base layer is SDR. 8-bit
+   HEVC: 0088 below; its own lesson ("dvSdrHls"). Proven by hand on this TV (LG C9) 2026-11-28: a 4K
    SDR clip with such an RPU showed as DolbyVision, dynamicRange dolbyHdr.
    domar (0060): an H.264 picture (8-bit 4:2:0: Baseline, Main, Extended or High) goes the same way as profile 9 (an AVC
    base layer, SDR): the same mapping in an RPU made for an 8-bit base, a NAL unit of type 28 (dvts.c). Its own lesson
@@ -1325,14 +1325,21 @@ static int dvhdr_convert(void) {
    the RPU, and play without it; the Blu-ray copy (MBAFF, its picture timing saying ct_type progressive) plays with it.
    Which it will be is not known before, so it is tried: one that dies goes on as the plain file (dts_conv_failed, ~8 s),
    and such a failure teaches nothing (P.dts.intl): the lesson is the TV's, not this file's */
-static int sdr_kind(void) { /* the Matroska video: 1 HEVC with 10-bit luma (its hvcC), 2 H.264 8-bit 4:2:0 (its avcC's profile), else 0 */
+/* domar (0088): an HEVC Main picture (8-bit, 4:2:0: most 4K web copies in SDR) goes the same way as profile 8 with the
+   RPU made for an 8-bit base (the profile 9 one, in a NAL unit of type 62). Dolby's profile 8 asks for a 10-bit base;
+   this TV takes an 8-bit one all the same. Proven by hand on this TV (LG C9) 2026-12-18: a test pattern as HEVC Main
+   from local HLS with that RPU showed as DolbyVision, dolbyHdr, its screenshot the same as the HEVC Main 10 profile 8 and
+   the H.264 profile 9 ones within one code. Its own lesson ("dvSdrH8Hls"). The hvcC's chroma format is not trusted
+   (a web copy's said 0, its picture 4:2:0): the profile (Main) and both bit depths 8 are */
+static int sdr_kind(void) { /* the Matroska video: 1 HEVC with 10-bit luma (its hvcC), 2 H.264 8-bit 4:2:0 (its avcC's profile), 3 HEVC Main 8-bit (0088), else 0 */
   char vc[32]; unsigned char *pr = NULL; long pl = 0; int r = 0;
   if (mkv_video_track(mkv, vc, sizeof vc, &pr, &pl) >= 0 && pr && pr[0] == 1) {
-    if (strstr(vc, "HEVC") && pl > 22) r = (pr[17] & 7) == 2;
+    if (strstr(vc, "HEVC") && pl > 22) { int pi = pr[1] & 31, mainP = pi == 1 || (pi == 0 && (pr[2] & 0x40));
+      r = (pr[17] & 7) == 2 ? 1 : mainP && (pr[17] & 7) == 0 && (pr[18] & 7) == 0 ? 3 : 0; }
     else if (strstr(vc, "AVC") && pl > 6) r = pr[1] == 66 || pr[1] == 77 || pr[1] == 88 || pr[1] == 100 ? 2 : 0; } /* (High 10, 4:2:2, 4:4:4: not) */
   free(pr); return r;
 }
-static const char *fake_key(int fake) { return fake == 3 ? "dvSdr9Hls" : fake == 2 ? "dvSdrHls" : "dvHdrHls"; } /* domar (0056, 0057, 0060): each its own lesson, never the real profile 8's */
+static const char *fake_key(int fake) { return fake == 4 ? "dvSdrH8Hls" : fake == 3 ? "dvSdr9Hls" : fake == 2 ? "dvSdrHls" : "dvHdrHls"; } /* domar (0056, 0057, 0060, 0088 HEVC 8-bit): each its own lesson, never the real profile 8's */
 static int dvsdr_convert(void) {
   if (P.dts.conv || P.dts.dvTried || P.dts.fakeTried || P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !mkv_listed(mkv)) return 0;
   char h[32]; int cll = 0, mast = 0; long bits = 0;
@@ -1342,17 +1349,17 @@ static int dvsdr_convert(void) {
   const char *mode = store_get("dvSdr", "on"); if (!strcmp(mode, "off") || !hls_conv_available()) return 0;
   const TvCaps *tc = best_caps(); if (!tc || !tc->dv) return 0;
   int el = 0; if (mkv_dovi(mkv, &el) != 0) return 0;
-  int kind = sdr_kind(), avc = kind == 2; if (!kind) { fprintf(stderr, "[dv] SDR, but neither HEVC 10-bit nor H.264 8-bit: played as SDR\n"); return 0; }
-  if ((!avc && best_learned("hlsHevcOk") == 0) || best_learned("dv81Hls") == 0 || best_learned(fake_key(avc ? 3 : 2)) == 0) { fprintf(stderr, "[dv] SDR (%s): not shown as Dolby Vision here (this TV has shown before it doesn't take it)\n", avc ? "H.264" : "HEVC"); return 0; }
+  int kind = sdr_kind(), avc = kind == 2, h8 = kind == 3, fake = avc ? 3 : h8 ? 4 : 2; if (!kind) { fprintf(stderr, "[dv] SDR, but neither HEVC (Main 8-bit, 10-bit) nor H.264 8-bit: played as SDR\n"); return 0; }
+  if ((!avc && best_learned("hlsHevcOk") == 0) || best_learned("dv81Hls") == 0 || best_learned(fake_key(fake)) == 0) { fprintf(stderr, "[dv] SDR (%s): not shown as Dolby Vision here (this TV has shown before it doesn't take it)\n", avc ? "H.264" : h8 ? "HEVC 8-bit" : "HEVC"); return 0; }
   if (bits > DVHDR_MAX_BITS) { fprintf(stderr, "[dv] SDR at %.0f Mbit/s: more than this TV converts, played as SDR\n", bits / 1e6); return 0; }
   int copy = 1, ord = dv7_audio(&copy);
   if (ord < 0) { fprintf(stderr, "[dv] SDR, but no audio track can go with it: played as SDR\n"); return 0; }
   int bright = !strcmp(mode, "bright"), level = dvts_level(video_width(), video_height(), video_fps()), white, peak; dvts_sdr_preset(bright, &white, &peak);
-  hls_conv_dvsdr(bright, avc, level);
-  P.dts.intl = video_interlaced(); P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = avc ? 9 : 8; P.dts.fake = avc ? 3 : 2; P.dts.dvTried = 1; P.dts.copyA = copy; P.dts.hevc = !avc; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
+  hls_conv_dvsdr(bright, avc ? 1 : h8 ? 2 : 0, level);
+  P.dts.intl = video_interlaced(); P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = avc ? 9 : 8; P.dts.fake = fake; P.dts.dvTried = 1; P.dts.copyA = copy; P.dts.hevc = !avc; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
   hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
   fprintf(stderr, "[dv] SDR (%s%s, %.1f Mbit/s): shown as Dolby Vision %d, SDR base, white %d nits%s, level %d, audio track %d %s, from %.0f s\n",
-          avc ? "H.264 8-bit" : "HEVC 10-bit", video_interlaced() ? ", interlaced" : "", bits / 1e6, avc ? 9 : 8, white, peak > white ? ", highlights up to ~500" : "", level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
+          avc ? "H.264 8-bit" : h8 ? "HEVC 8-bit" : "HEVC 10-bit", video_interlaced() ? ", interlaced" : "", bits / 1e6, avc ? 9 : 8, white, peak > white ? ", highlights up to ~500" : "", level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
   return 1;
 }
 /* A stream whose text says Dolby Vision from a Blu-ray (a remux, FEL / MEL) or in a Matroska file, on a TV with Dolby Vision:
@@ -1396,7 +1403,7 @@ static void dts_conv_tick(void) {
       else if (now_() - P.dts.dvAt >= 3) { char h[32]; if (video_hdr(h, sizeof h)) { P.dts.dvSeen = 1; int yes = strcasestr(h, "dolby") != NULL;
           fprintf(stderr, "[dv] the TV shows the converted picture as %s\n", h);
           if (P.dts.fake) { const char *fk = fake_key(P.dts.fake); /* domar (0056, 0057 SDR, 0060 H.264): its own lesson; never the real profile 8's */
-            if (!yes && best_learned(fk) == 1) fprintf(stderr, "[dv] %s as Dolby Vision has shown here before: this file's trouble, the lesson kept\n", P.dts.fake == 3 ? "H.264 SDR" : P.dts.fake == 2 ? "SDR" : "HDR10"); else best_learn(fk, yes); }
+            if (!yes && best_learned(fk) == 1) fprintf(stderr, "[dv] %s as Dolby Vision has shown here before: this file's trouble, the lesson kept\n", P.dts.fake == 4 ? "HEVC 8-bit SDR" : P.dts.fake == 3 ? "H.264 SDR" : P.dts.fake == 2 ? "SDR" : "HDR10"); else best_learn(fk, yes); }
           else if (!yes && P.dts.dv == 5 && best_learned("dv5Hls") == 1) fprintf(stderr, "[dv] profile 5 has shown as Dolby Vision here before: this file's trouble, the lesson kept\n"); /* domar: one odd file (its metadata, the TV's first word) turned the lesson off for good, and every profile 5 film after it played washed out and green, as when nothing converted it */
           else if (yes || strcasestr(h, "hdr") || P.dts.dv == 5) best_learn(dv_key(P.dts.dv), yes); } /* (profile 5 shown as anything else, "none" too: converting it brings nothing here) */
         else if (now_() - P.dts.dvAt >= 15) P.dts.dvSeen = 1; } } /* (this TV doesn't say) */

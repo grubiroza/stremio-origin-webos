@@ -189,7 +189,7 @@ typedef struct Conv { unsigned id; int ord, flags, state, refs, running; volatil
   int fakeDv, dvCll, dvMast, dvLevel, dvSdr, dvAvc; DvtsCarry dvCarry; AfillCarry afCarry; } Conv; /* domar: HDR10 shown as Dolby Vision (dvts.c): its values, and what one segment hands the next; 0057: dvSdr 1 / 2 an SDR picture (preset + 1) */
 static int dvCll_, dvMast_, dvLevel_ = 6, dvSdr_, dvAvc_;
 void hls_conv_dv(int maxCll, int mastMax, int level) { dvCll_ = maxCll; dvMast_ = mastMax; dvLevel_ = level; dvSdr_ = 0; dvAvc_ = 0; }
-void hls_conv_dvsdr(int bright, int avc, int level) { dvSdr_ = 1 + (bright > 0); dvAvc_ = avc != 0; dvLevel_ = level; dvCll_ = dvMast_ = 0; } /* domar (0057; 0060 avc: H.264 as profile 9) */
+void hls_conv_dvsdr(int bright, int avc, int level) { dvSdr_ = 1 + (bright > 0); dvAvc_ = avc; dvLevel_ = level; dvCll_ = dvMast_ = 0; } /* domar (0057; 0060 avc 1: H.264 as profile 9; 0088 avc 2: HEVC Main, profile 8 with the 8-bit RPU) */
 static Conv *conv; static unsigned convN; /* the current one, under mu */
 static void conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the opening thread, the current slot) */
   pthread_mutex_lock(&mu); int last = --c->refs == 0; pthread_mutex_unlock(&mu); if (!last) return;
