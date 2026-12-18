@@ -239,13 +239,14 @@ Auto Sync (Tech Update #92, 2026-12-07), whose own workings are not published.
 An SDR film in HEVC Main (8-bit), as most 4K web copies in SDR are, is shown as Dolby Vision too; until now only HEVC
 Main 10 and H.264 were. The library sync reads the nanosecond times other apps write (from jespinolao's upstream PR
 #154), and a converted film is read through three connections where one brings little (upstream 1.2's lanes with
-kbarni05's #147 threshold).
+kbarni05's #147 threshold). A Home row from a catalog with no skip shows its whole answer, not 16 titles.
 
 | Commit | What |
 |---|---|
 | [b14d4a3](https://github.com/grubiroza/stremio-origin-webos/commit/b14d4a3a6dadbdec84a88c1c40eaeb5abeef97ae) | profile 8 with the static RPU made for an 8-bit base (profile 9's, in a NAL unit of type 62), a lesson of its own (`dvSdrH8Hls`); the hvcC's chroma format is not trusted, its profile and bit depths are. Tried on the C9: a test pattern as HEVC Main from local HLS showed as DolbyVision and looked the same as the HEVC Main 10 and H.264 ones within one code; a 4K HEVC Main web copy through the app showed as DolbyVision 4 s after the start |
 | [f37d528](https://github.com/grubiroza/stremio-origin-webos/commit/f37d528128c5afa7d43540e2c7e5682be114a65f) | an ISO `_mtime`'s fraction read as milliseconds whatever its digits (#154, by jespinolao): nanosecond times added up to 11.6 days, so such titles were sent again on every sync, a change from another device inside that margin was written over, and Continue Watching ordered them by it. Tried on the C9: 62 titles sent on every sync before, 2 (the ones changed) after |
 | [c9e6125](https://github.com/grubiroza/stremio-origin-webos/commit/c9e6125cd6af8db427e42ce3d4cb3443122764b6) | the converter's reading through three connections where one brings less than 6 MB/s (upstream 1.2's lanes, #147's threshold), requests up to 16 MiB, a 1 MiB first look after a seek, a 32 MiB ring with memory to spare, a 256 KiB curl buffer. Tried on the C9, the same 31 Mbit/s remux shown as Dolby Vision 9: made 1.24 times as fast as it played before (reading 37 Mbit/s), 1.61 times now (53 Mbit/s) |
+| [d3d3833](https://github.com/grubiroza/stremio-origin-webos/commit/d3d383311ec24f2d877d6782af7452f07d52a554) | a Home row from a catalog with no skip in its manifest keeps its whole answer (up to 200) under a kept copy of its own, instead of its first 16 and no way on (Streaming Catalogs: about 100 a service, every row ended at the 16th card). Tried on the C9: the Netflix movies row to its 97th card |
 
 ## Local aids (not meant for upstream)
 
