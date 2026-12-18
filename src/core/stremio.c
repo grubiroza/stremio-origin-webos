@@ -372,8 +372,8 @@ static void *cat_cached_run(void *a) { plat_thread_background(5); CatJob *k = a;
   if (r->cachedJson) { char hk[SB_CAT_URL + 8], cp[1200]; snprintf(hk, sizeof hk, "cah:%s", r->url); size_t hl; unsigned char *h = cache_read(hk, 0, &hl); long age = h ? atol((const char *)h) : 0; free(h);
     k->age = age > 0 && cache_file(r->key, age, cp, sizeof cp) && !r->force; }
   net_file("", on_cat_cached, k); return NULL; }
-void sb_catalog_url(const char *url, const char *type, int n, void (*cb)(ItemList *, int, void *), void *ud) {
-  CatReq *r = calloc(1, sizeof *r); copy_str(r->url, sizeof r->url, url); copy_str(r->type, sizeof r->type, type); snprintf(r->key, sizeof r->key, "cat:%s", url); r->n = n; r->cb = cb; r->ud = ud;
+static void cat_url_k(const char *url, const char *type, int n, const char *pfx, void (*cb)(ItemList *, int, void *), void *ud) { /* domar (0093) pfx: the kept copy's own key */
+  CatReq *r = calloc(1, sizeof *r); copy_str(r->url, sizeof r->url, url); copy_str(r->type, sizeof r->type, type); snprintf(r->key, sizeof r->key, "%s:%s", pfx, url); r->n = n; r->cb = cb; r->ud = ud;
   if (n > CAT_BIG) { CatJob *k = calloc(1, sizeof *k); k->r = r; pthread_t t; if (pthread_create(&t, NULL, cat_cached_run, k) == 0) { pthread_detach(t); return; } free(k); } /* (a big list: its kept copy read on its own thread) */
   size_t cl; unsigned char *t = cache_read(r->key, 0, &cl);
   if (t) { cJSON *c = cJSON_Parse((const char *)t); if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) { r->cachedJson = (char *)t; cb(list_from_metas(c, type, n), 1, ud); } else free(t); cJSON_Delete(c); }
@@ -383,11 +383,16 @@ void sb_catalog_url(const char *url, const char *type, int n, void (*cb)(ItemLis
   if (traktrows_is(url)) { traktrows_fetch(url, on_catalog, r); return; } /* (Trakt's rows: asked of Trakt with the account's token, answered as an addon would) */
   net_get_timeout(url, 45000, on_catalog, r); /* (an addon that makes its lists on demand, AIOMetadata from TMDB, took more than the 20 s of other calls: the row stayed hidden) */
 }
+void sb_catalog_url(const char *url, const char *type, int n, void (*cb)(ItemList *, int, void *), void *ud) { cat_url_k(url, type, n, "cat", cb, ud); }
 /* a big list asked again past the addon's cacheMaxAge (its kept copy is not handed back again: only a change, or gone) */
 void sb_catalog_recheck(const char *url, const char *type, int n, void (*cb)(ItemList *, int, void *), void *ud) { if (big_asked(url, 1)) return; /* (asked already this launch) */
   CatReq *r = calloc(1, sizeof *r); copy_str(r->url, sizeof r->url, url); copy_str(r->type, sizeof r->type, type); snprintf(r->key, sizeof r->key, "cat:%s", url); r->n = n > CAT_BIG ? n : CAT_BIG + 1; r->cb = cb; r->ud = ud; r->force = 1;
   CatJob *k = calloc(1, sizeof *k); k->r = r; pthread_t t; if (pthread_create(&t, NULL, cat_cached_run, k) == 0) { pthread_detach(t); return; } free(k); free(r); }
-void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *ud) { sb_catalog_url(d->url, d->type, 16, cb, ud); }
+/* domar (0093): a Home row keeps 16 titles and asks for more with skip as the focus nears its end; a catalog with no
+   skip in its manifest never had more than those 16, though its answer held all it has (Streaming Catalogs: about 100
+   titles a service, one answer, skip ignored). Such a row keeps the whole answer, up to 200 (the items made off the
+   drawing thread: over CAT_BIG), under a kept copy of its own ("cata:"): the "cat:" one holds 16, or Discover's 100 */
+void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *ud) { if (d->skip) cat_url_k(d->url, d->type, 16, "cat", cb, ud); else cat_url_k(d->url, d->type, 200, "cata", cb, ud); }
 /* a further page: the extra the catalog is shown with, and skip */
 typedef struct { char type[16]; void (*cb)(ItemList *, int, void *); void *ud; } PageReq;
 /* a further page: its items made on a thread of their own (up to 200: 10-20 ms on a TV's drawing thread), handed back
