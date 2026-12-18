@@ -32,10 +32,16 @@ static void urlenc(const char *s, char *out, size_t cap) {
   out[o] = 0;
 }
 static void now_iso(char *out, size_t cap) { time_t t = time(NULL); struct tm tm; gmtime_r(&t, &tm); strftime(out, cap, "%Y-%m-%dT%H:%M:%S.000Z", &tm); }
+/* domar (0090, from #154 by jespinolao): the fraction of an ISO _mtime is milliseconds whatever its digits. Other apps
+   write it with nanoseconds ("…39.219000914Z"): read with %d it added up to 11.6 days, so 60 of 163 titles on an
+   account looked newer here than there, were sent again on every sync (62 each time), a change made on another device
+   inside that margin was not taken but written over, and Continue Watching ordered them by it */
 static double tms(const cJSON *v) { /* _mtime as epoch ms or ISO text */
   if (cJSON_IsNumber(v)) return v->valuedouble;
-  if (cJSON_IsString(v) && v->valuestring) { struct tm tm; memset(&tm, 0, sizeof tm); int ms = 0;
-    if (sscanf(v->valuestring, "%d-%d-%dT%d:%d:%d.%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec, &ms) >= 6) {
+  if (cJSON_IsString(v) && v->valuestring) { struct tm tm; memset(&tm, 0, sizeof tm); int fo = 0;
+    if (sscanf(v->valuestring, "%d-%d-%dT%d:%d:%d%n", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec, &fo) >= 6) {
+      int ms = 0; const char *f = v->valuestring + fo;
+      if (fo > 0 && *f == '.') for (int i = 1, m = 100; i <= 3 && f[i] >= '0' && f[i] <= '9'; i++, m /= 10) ms += (f[i] - '0') * m; /* (.5 = 500 ms; past the third digit left out) */
       tm.tm_year -= 1900; tm.tm_mon -= 1; return (double)timegm(&tm) * 1000 + ms; } }
   return 0;
 }
