@@ -234,6 +234,15 @@ Auto Sync (Tech Update #92, 2026-12-07), whose own workings are not published.
 |---|---|
 | [d71068e](https://github.com/grubiroza/stremio-origin-webos/commit/d71068e223df3e9b8e7ad731f50ff675b7f002bd) | the answer is a map (one speed, stretches with their own shift); near the playhead a ratio is tried only where it moves the lines 0.6 s or more over the stretch matched (24 / 23.976 never, the big ratios always); each check is a point, the map is the one the points ask for, and a check is made again by itself 15 minutes of film from every point (playing on or after a seek); against a whole subtitle made for the file the film is matched every 150 s and the jumps found with the line they start at; the quiet check also for a subtitle picked by hand and for files with tracks of their own in other languages; Best marks in the lists. `tests/subsync` (made-up films with known answers, and a mode for two real subtitles). Tried on the C9 |
 
+## Changes of 2026-12-18 (not reported yet)
+
+An SDR film in HEVC Main (8-bit), as most 4K web copies in SDR are, is shown as Dolby Vision too; until now only HEVC
+Main 10 and H.264 were.
+
+| Commit | What |
+|---|---|
+| [b14d4a3](https://github.com/grubiroza/stremio-origin-webos/commit/b14d4a3a6dadbdec84a88c1c40eaeb5abeef97ae) | profile 8 with the static RPU made for an 8-bit base (profile 9's, in a NAL unit of type 62), a lesson of its own (`dvSdrH8Hls`); the hvcC's chroma format is not trusted, its profile and bit depths are. Tried on the C9: a test pattern as HEVC Main from local HLS showed as DolbyVision and looked the same as the HEVC Main 10 and H.264 ones within one code; a 4K HEVC Main web copy through the app showed as DolbyVision 4 s after the start |
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
