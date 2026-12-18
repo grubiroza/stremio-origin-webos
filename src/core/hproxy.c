@@ -5,6 +5,7 @@
 #include "core/hvccfix.h"
 #include "core/afill.h"
 #include "platform/plat.h"
+#include "platform/mem.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
 #include <time.h>
@@ -109,20 +110,57 @@ static void send_playlist(Conn *c, unsigned id) {
 }
 /* ---- a file's sound converted for the TV: a local HLS stream ----
    One conversion at a time (the film playing). Its reading goes through one kept-alive range connection with a ring of
-   the last 16 MiB read (the demuxer steps back a little now and then); the library itself is loaded on the first
+   the last 16 or 32 MiB read (the demuxer steps back a little now and then; 32 where the TV has memory to spare), and
+   through three at once where one brings little (domar 0091); the library itself is loaded on the first
    conversion only. The playlist is the file's keyframes grouped into segments; each segment is made when the TV asks
    for it, on that request's own thread, and written through as it is made. A request arriving while another runs
    stops it (the TV moved on), then takes its place. */
 #define RING (16 << 20)
-#define WANT_MAX (8 << 20)
+/* domar (0091): 32 MiB with the TV's memory to spare (upstream 1.2's RING_BIG; this C9 has 450-490 MB free while a
+   film plays) */
+#define RING_BIG (32 << 20)
+#define WANT_MIN (2 << 20)
+#define WANT_MAX (16 << 20) /* domar (0091): 16 MiB (was 8; at most half the ring): each request waits a third to half a second for its first byte */
 static int start(void);
 static double mono_s(void);
-typedef struct { char url[4096]; NetRange *net; long long size; unsigned char *ring; long long start; int len; volatile int *stop; int contig; double rate;
-  HvccPatch pat[4]; int npat; } Reader; /* rate: bytes a second the last request brought, its wait for the first byte included; domar (0066) pat: the header's stale HEVC parameter sets, made filler on their way to the converter (hvccfix.h) */
+/* domar (0091, upstream 1.2's lanes with #147's threshold by kbarni05): reading on where one connection brings less than
+   6 MB/s, the next stretch is read as three pieces on three connections at once, put in the ring in order. Measured
+   from this C9 (2026-12-18, a Real-Debrid and a TorBox file): one connection 46 Mbit/s for 24 MiB, three at once
+   56-59; inside the app, while a film plays, one connection brought 8 MiB in about 2 s (33 Mbit/s), so a 31 Mbit/s
+   remux shown as Dolby Vision was made only 1.4-1.5 times as fast as it played (340 of 1850 segments slower than
+   their own length) */
+#define LANES 3
+#define LANE_BELOW (6 << 20)
+typedef struct { char url[4096]; NetRange *net; long long size; unsigned char *ring; long long start; int len; volatile int *stop; int contig, cap; double rate;
+  NetRange *lane[LANES]; int lanesSaid; pthread_t warm[LANES]; int warmOn[LANES];
+  HvccPatch pat[4]; int npat; } Reader; /* cap: the ring's size; rate: bytes a second the last request brought, its wait for the first byte included; lane / warm: the other connections, opened as the conversion opens; domar (0066) pat: the header's stale HEVC parameter sets, made filler on their way to the converter (hvccfix.h) */
 static int ring_put(Reader *r, long long at, const unsigned char *b, int n) { /* appends at = start + len */
-  for (int i = 0; i < n; ) { int o = (int)((at + i) % RING), k = n - i < RING - o ? n - i : RING - o; memcpy(r->ring + o, b + i, k); i += k; }
-  r->len += n; if (r->len > RING) { r->start += r->len - RING; r->len = RING; } return n;
+  for (int i = 0; i < n; ) { int o = (int)((at + i) % r->cap), k = n - i < r->cap - o ? n - i : r->cap - o; memcpy(r->ring + o, b + i, k); i += k; }
+  r->len += n; if (r->len > r->cap) { r->start += r->len - r->cap; r->len = r->cap; } return n;
 }
+typedef struct { NetRange *net; const char *url; long long at; int want; unsigned char *b; long g; long long total; int e, st; } LaneJob;
+static void *lane_run(void *x) { LaneJob *j = x; j->e = net_range_get(j->net, j->url, j->at, j->want, &j->b, &j->g, &j->total, &j->st, 15000); return NULL; }
+/* the lanes' connections opened as the conversion opens (TLS took 2 to 2.5 s each on a one-core TV): one small read each */
+static void *lane_warm(void *x) { LaneJob *j = x; j->e = net_range_get(j->net, j->url, 0, 1, &j->b, &j->g, &j->total, &j->st, 15000); free(j->b); free(j); return NULL; }
+static void lanes_warm(Reader *r) { if (!strncmp(r->url, "http://127.0.0.1", 16)) return; /* (a local stream: nothing to warm) */
+  for (int k = 1; k < LANES; k++) { if (r->lane[k] || r->warmOn[k]) continue; r->lane[k] = net_range_new(); LaneJob *j = r->lane[k] ? calloc(1, sizeof *j) : NULL; if (!j) continue; j->net = r->lane[k]; j->url = r->url;
+    r->warmOn[k] = !pthread_create(&r->warm[k], NULL, lane_warm, j); if (!r->warmOn[k]) free(j); } }
+static void lanes_join(Reader *r) { for (int k = 1; k < LANES; k++) if (r->warmOn[k]) { pthread_join(r->warm[k], NULL); r->warmOn[k] = 0; } }
+/* the next stretch on LANES connections at once: 1 put in the ring (at least the first piece), 0 the first piece failed */
+static int lanes_read(Reader *r, long long at) {
+  lanes_join(r);
+  int per = (int)fmin(fmax(1 << 20, r->rate * 4), 4 << 20); if (per * LANES > r->cap / 2) per = r->cap / 2 / LANES; /* (each about four seconds of one connection, 1 to 4 MiB: a small piece is all round trip and slow start) */
+  LaneJob J[LANES]; pthread_t th[LANES]; int up[LANES] = { 0 }; memset(J, 0, sizeof J);
+  for (int k = 0; k < LANES; k++) { if (k && !r->lane[k]) r->lane[k] = net_range_new(); J[k].net = k ? r->lane[k] : r->net; J[k].url = r->url; J[k].at = at + (long long)k * per; J[k].want = per;
+    if (r->size > 0 && J[k].at >= r->size) { J[k].net = NULL; continue; } if (k && J[k].net) up[k] = !pthread_create(&th[k], NULL, lane_run, &J[k]); }
+  double t0 = mono_s(); lane_run(&J[0]); double dt = mono_s() - t0;
+  for (int k = 1; k < LANES; k++) if (up[k]) pthread_join(th[k], NULL); else if (J[k].net) lane_run(&J[k]); /* (no thread: in turn) */
+  if (J[0].g > 0 && dt > 0.05) r->rate = (double)J[0].g / dt; for (int k = 0; k < LANES; k++) if (J[k].total > 0) r->size = J[k].total;
+  int ok = 0; long long want = at;
+  for (int k = 0; k < LANES; k++) { if (J[k].g > 0 && J[k].at == want) { ring_put(r, want, J[k].b, (int)J[k].g); want += J[k].g; ok = 1; } else break; } /* (in order; a short piece ends it there) */
+  for (int k = 0; k < LANES; k++) free(J[k].b);
+  if (ok && !r->lanesSaid) { r->lanesSaid = 1; fprintf(stderr, "[dts] one connection brings %.1f Mbit/s: reading on %d at once\n", r->rate * 8 / 1e6, LANES); }
+  return ok; }
 static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
   Reader *r = ud; if (r->size > 0 && pos >= r->size) return 0;
   if (!(pos >= r->start && pos < r->start + r->len)) {
@@ -131,25 +169,29 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
     /* reading on: larger requests; a seek's first look: a small one. Each request waits for its first byte (a third
        of a second on a debrid server), so at 2 MiB a time a 65 Mbit/s line was read at 15 to 28 Mbit/s and a 20 Mbit/s
        film fell behind (the TV stopped to buffer every half minute): a request is as large as the line brought in the
-       last one's second, from 2 MiB up to 8 */
-    int want = r->contig > 2 ? (2 << 20) : (512 << 10);
-    if (r->contig > 2 && r->rate > want) want = r->rate > WANT_MAX ? WANT_MAX : (int)r->rate;
+       last one's second, from 2 MiB up to 16 (0091; at most half the ring). domar (0091, #147): a seek's first look
+       1 MiB, and reading on from the second request after it (fewer round trips after a seek) */
+    int want = 1 << 20;
+    if (r->contig >= 1) { int top = WANT_MAX < r->cap / 2 ? WANT_MAX : r->cap / 2; double w = r->rate; want = w < WANT_MIN ? WANT_MIN : w > top ? top : (int)w; }
+    static int oneLane = -1; if (oneLane < 0) oneLane = getenv("SB_DTS_ONE_LANE") != NULL; /* (development: one connection, as before, to compare) */
+    if (!oneLane && r->contig >= 1 && r->rate > 0 && r->rate < LANE_BELOW && !(r->stop && *r->stop) && lanes_read(r, at)) goto got; /* (a slow connection: several at once) */
     for (int tries = 0;; tries++) {
       if (r->stop && *r->stop) return -1;
       unsigned char *b = NULL; long g = 0; long long total = -1; int st = 0; double t0 = mono_s();
       int e = net_range_get(r->net, r->url, at, want, &b, &g, &total, &st, 15000);
       if (total > 0) r->size = total;
-      if (g > 0) { double dt = mono_s() - t0; r->rate = dt > 0.02 ? (double)g / dt : 0; ring_put(r, at, b, (int)g); free(b); break; }
+      if (g > 0) { double dt = mono_s() - t0; if (dt > 0.05) r->rate = (double)g / dt; ring_put(r, at, b, (int)g); free(b); break; }
       free(b);
       if (e == NR_OK || (r->size > 0 && at >= r->size)) return 0;
       if ((e != NR_NET && e != NR_TIMEOUT && e != NR_BUSY) || tries >= 3) { fprintf(stderr, "[dts] read at %lld failed (%d, HTTP %d)\n", at, e, st); return -1; }
       SDL_Delay(500u << tries);
     }
+  got:
     r->contig = at == end ? r->contig + 1 : 0;
     if (!(pos >= r->start && pos < r->start + r->len)) return -1;
   }
   int k = (int)(r->start + r->len - pos); if (k > n) k = n;
-  for (int i = 0; i < k; ) { int o = (int)((pos + i) % RING), m = k - i < RING - o ? k - i : RING - o; memcpy(buf + i, r->ring + o, m); i += m; }
+  for (int i = 0; i < k; ) { int o = (int)((pos + i) % r->cap), m = k - i < r->cap - o ? k - i : r->cap - o; memcpy(buf + i, r->ring + o, m); i += m; }
   if (r->npat) hvcc_fix_apply(r->pat, r->npat, pos, buf, k); /* domar (0066) */
   return k;
 }
@@ -193,16 +235,20 @@ void hls_conv_dvsdr(int bright, int avc, int level) { dvSdr_ = 1 + (bright > 0);
 static Conv *conv; static unsigned convN; /* the current one, under mu */
 static void conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the opening thread, the current slot) */
   pthread_mutex_lock(&mu); int last = --c->refs == 0; pthread_mutex_unlock(&mu); if (!last) return;
-  if (c->src) D->close(c->src); net_range_free(c->rd.net); free(c->rd.ring); pthread_mutex_destroy(&c->runMu); free(c);
+  if (c->src) D->close(c->src); lanes_join(&c->rd); net_range_free(c->rd.net); for (int k = 1; k < LANES; k++) net_range_free(c->rd.lane[k]); free(c->rd.ring); pthread_mutex_destroy(&c->runMu); free(c);
 }
 static Conv *conv_get(unsigned id) { pthread_mutex_lock(&mu); Conv *c = conv && conv->id == id ? conv : NULL; if (c) c->refs++; pthread_mutex_unlock(&mu); return c; }
 static void *conv_open(void *a) {
   plat_thread_background(5); Conv *c = a; char err[160] = ""; SbdSrc *s = NULL;
-  c->rd.net = net_range_new(); c->rd.ring = malloc(RING); c->rd.stop = &c->dead;
+  c->rd.net = net_range_new(); c->rd.stop = &c->dead;
+  { int fr = plat_mem_free_mb(); c->rd.cap = fr >= 300 ? RING_BIG : RING; /* domar (0091): the TV's memory before its player takes the film's */
+    c->rd.ring = malloc((size_t)c->rd.cap); if (!c->rd.ring && c->rd.cap > RING) { c->rd.cap = RING; c->rd.ring = malloc(RING); }
+    fprintf(stderr, "[dts] reading through a ring of %d MiB (TV free %d MB)\n", c->rd.cap >> 20, fr); }
   if (!c->rd.net || !c->rd.ring) snprintf(err, sizeof err, "out of memory");
   else if (!dts_load()) snprintf(err, sizeof err, "no converter library");
   else { unsigned char b1; if (rd_read(&c->rd, 0, &b1, 1) < 1) snprintf(err, sizeof err, "the file can't be read"); /* (its first bytes, and its size with them) */
     else {
+      if (!getenv("SB_DTS_ONE_LANE")) lanes_warm(&c->rd); /* domar (0091): the other connections opened now, after the first read learned where the link leads (they go straight there: no more hits on a link that unlocks the file each time) */
       /* domar (0066): an HEVC Matroska header's parameter sets the keyframes don't carry made filler before the
          converter reads the header (its FFmpeg 7.1.1 would put them after each keyframe's own, and they would win) */
       char why[400] = ""; int np = hvcc_fix_plan(rd_read, &c->rd, c->rd.pat, 4, why, sizeof why);
