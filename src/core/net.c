@@ -425,7 +425,7 @@ int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs,
 }
 
 /* ---- ranged reads ---------------------------------------------------------------------------- */
-struct NetRange { CURL *c; char *orig, *eff; int noDirect; }; /* eff: where orig led (its redirects followed once), asked directly after */
+struct NetRange { CURL *c; char *orig, *eff; int noDirect; volatile int *stop; }; /* eff: where orig led (its redirects followed once), asked directly after; domar (0098) stop: net_range_stop_on */
 typedef struct { unsigned char *buf; long len, got, extra; int status, isRange; long long reqStart, crStart, total; int norange; } RangeCtx;
 static size_t range_hdr(char *p, size_t s, size_t n, void *ud) {
   RangeCtx *r = ud; size_t l = s * n; char line[512]; size_t k = l < sizeof line - 1 ? l : sizeof line - 1; memcpy(line, p, k); line[k] = 0;
@@ -446,6 +446,10 @@ static size_t range_data(char *p, size_t s, size_t n, void *ud) {
   if (r->status == 206) { r->extra += (long)add - take; return r->extra > 65536 ? 0 : add; } /* the part asked for: read to its end, so the connection is kept for the next one (stopping it short closed it: a new TLS handshake for every read, seconds each on a TV); a server sending far past it is stopped */
   return r->got >= r->len ? 0 : add;                                      /* a 200 for the whole file: stopped once it has what was asked */
 }
+/* domar (0098): a read in progress breaks off when *stop turns 1 (libcurl asks between its receives and at least once a
+   second): what came so far is kept as a short read; the connection closes with it, the next read opens a new one */
+static int range_poll(void *ud, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) { (void)a; (void)b; (void)c; (void)d; NetRange *h = ud; return h->stop && *h->stop; }
+void net_range_stop_on(NetRange *r, volatile int *stop) { if (r) r->stop = stop; }
 NetRange *net_range_new(void) { if (!f_easy_init && !resolve()) return NULL; NetRange *r = calloc(1, sizeof *r); r->c = f_easy_init(); if (!r->c) { free(r); return NULL; } return r; }
 void net_range_free(NetRange *r) { if (!r) return; if (r->c) f_easy_cleanup(r->c); free(r->orig); free(r->eff); free(r); }
 static int range_once(NetRange *h, const char *url, long long start, long len, unsigned char **out, long *got, long long *total, int *httpStatus, int timeoutMs) {
@@ -463,6 +467,7 @@ static int range_once(NetRange *h, const char *url, long long start, long len, u
   f_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (Web0S; Linux) StremioOrigin"); f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
   f_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L); f_easy_setopt(c, CURLOPT_BUFFERSIZE, 262144L); /* domar (0091, #147 by kbarni05): a receive buffer of 256 KiB, not 16 (fewer calls for MiB-sized reads on a slow CPU) */
   if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
+  if (h->stop) { f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, range_poll); f_easy_setopt(c, CURLOPT_XFERINFODATA, h); f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L); } else f_easy_setopt(c, CURLOPT_NOPROGRESS, 1L); /* domar (0098) */
   CURLcode rc = f_easy_perform(c); if (pin) { f_easy_setopt(c, CURLOPT_RESOLVE, (struct curl_slist *)NULL); f_slist_free_all(pin); } /* (a kept-alive handle: no list left behind it) */ log_fail(rc, url);
   if (httpStatus) *httpStatus = r.status;
   if (total) *total = r.total;
@@ -538,6 +543,7 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
   if (h->noDirect && h->orig && strcmp(h->orig, url)) h->noDirect = 0; /* (another stream on this handle: learnt afresh) */
   int direct = h->eff && h->orig && !strcmp(h->orig, url); struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
   int rc = range_once(h, direct ? h->eff : url, start, len, out, got, total, httpStatus, timeoutMs);
+  if (h->stop && *h->stop) return rc; /* domar (0098): broken off: what came, nothing asked again */
   if (direct && (rc == NR_HTTP || rc == NR_NET)) { fprintf(stderr, "[range] where the link led stopped answering (%d, HTTP %d): through the link again\n", rc, httpStatus ? *httpStatus : 0); char *was = h->eff; h->eff = NULL; direct = 0; led_drop(url); rc = range_once(h, url, start, len, out, got, total, httpStatus, timeoutMs);
     if (rc == NR_OK || rc == NR_NORANGE) { char *e = NULL; f_easy_getinfo(h->c, CURLINFO_EFFECTIVE_URL, &e); if (e && was && !strcmp(e, was)) { h->noDirect = 1; fprintf(stderr, "[range] where the link leads answers only through it: read through the link from now on\n"); } } free(was); } /* (the same place again: not an expired token, it needs the link (a cookie, a referrer); never tried directly again for this stream) */
   clock_gettime(CLOCK_MONOTONIC, &t1); double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6; static double lastSaid;
