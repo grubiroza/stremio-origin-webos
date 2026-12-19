@@ -248,6 +248,25 @@ kbarni05's #147 threshold). A Home row from a catalog with no skip shows its who
 | [c9e6125](https://github.com/grubiroza/stremio-origin-webos/commit/c9e6125cd6af8db427e42ce3d4cb3443122764b6) | the converter's reading through three connections where one brings less than 6 MB/s (upstream 1.2's lanes, #147's threshold), requests up to 16 MiB, a 1 MiB first look after a seek, a 32 MiB ring with memory to spare, a 256 KiB curl buffer. Tried on the C9, the same 31 Mbit/s remux shown as Dolby Vision 9: made 1.24 times as fast as it played before (reading 37 Mbit/s), 1.61 times now (53 Mbit/s) |
 | [d3d3833](https://github.com/grubiroza/stremio-origin-webos/commit/d3d383311ec24f2d877d6782af7452f07d52a554) | a Home row from a catalog with no skip in its manifest keeps its whole answer (up to 200) under a kept copy of its own, instead of its first 16 and no way on (Streaming Catalogs: about 100 a service, every row ended at the 16th card). Tried on the C9: the Netflix movies row to its 97th card |
 
+## Corrections after a second review (2026-12-19)
+
+The changes since the first review (0040 on) were read again by two independent reviewers; as the first time, each
+finding was checked on the code, and on the TV where it could be shown. The commit each row corrects is in the last
+column. A third fault, not in either review, showed in the trial on the TV the same day (second row).
+
+| Commit | What | Corrects |
+|---|---|---|
+| [c3417c2](https://github.com/grubiroza/stremio-origin-webos/commit/c3417c20edd06ff777586bfcc6c5d2f40763bfe5) | a trailer still in the decoder (from the page under the player, before the film's own load: a source resolving, the first load held for the file's head, a conversion opening) is never taken for the film: not a remembered link's wrong file, not its place, not told to Trakt; a failed Dolby Vision conversion of a film whose sound plays here as it is goes on with the plain file again (a DTS track had gone on to a conversion of the sound alone, contrary to what 28805fb said); the same file asked for again is waited for 62 s (addons get 60); a Home row kept whole is asked with 45 s on the slow workers as the other Home rows, its empty answer an empty row; the parameter sets' reading has a bound for every loop, reads a NAL length without overflowing a 32-bit long, frees a second Tracks' copy, takes a BlockGroup with a ReferenceBlock for no keyframe, and makes a header set filler only where the keyframe carries one of the same kind and ID; a conversion's last unref waits for its lanes' connections on a thread of its own, not on the drawing thread; `ref_region` has `by_timing`'s bound; the Dolby Vision level takes the width into account (2048x858 is level 4); at most a minute of silence at once. Tried on the C9: an interlaced x264 file with DTS 5.1 whose converted picture the pipeline refuses went on as the plain file with its DTS in a second (before: the sound alone converted) | 09d41b1, 28805fb, 4ce3d2e, d3d3833, d91e053, c9e6125, d71068e, 4c7fd02, 9869940 |
+| [0f28646](https://github.com/grubiroza/stremio-origin-webos/commit/0f286461a1d002cad4ef2b16127996e81fa4638a) | a remembered link's wrong file is known with the kept place still at the start too: an episode begun for 3 s, its debrid link bound to the line's address of the night before, played the two-minute notice clip as the episode, and Back moved the series on to the next one. Tried on the C9 with that episode: the clip seen as not the film, the same file asked for again, the episode played in Dolby Vision from its place | 9a717d2, 09d41b1 |
+
+Claims above made exact: 9869940's "everything else passes byte for byte" holds until the first silence; after it the
+audio packets' continuity counters run on from the silence's. dedb6c6's "HEVC Main 10" is any 10-bit luma (a 4:2:2 or
+4:4:4 file would be tried; the TV decodes none of them), and its RPU "in as many TS packets as it needs" is three at
+most, as many as the RPUs made here ever take. Left as they are, on purpose: upstream 1.2's `|| P.startAt < 0` in
+`wrong_file` (a notice clip played from the beginning would run to its end and mark the film watched), and a stream
+let go with Back before its picture stays the remembered one (Back is no failure; the one before it was often the
+dead link).
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
