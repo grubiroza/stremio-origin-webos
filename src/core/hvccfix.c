@@ -1,5 +1,6 @@
 /* domar (0066): the header's HEVC parameter sets mended to the pictures' own before the converter reads them (hvccfix.h) */
 #include "core/hvccfix.h"
+#include "core/vhead.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,8 +79,8 @@ static int set_id(const Nal *s) {
   return bits_ue(&r);                        /* sps_seq_parameter_set_id */
 }
 
-int hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, int whyn) {
-  if (why && whyn) why[0] = 0;
+int hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, int whyn, int *cll, int *mast) {
+  if (why && whyn) why[0] = 0; if (cll) *cll = 0; if (mast) *mast = 0;
   unsigned id; long long sz, d;
   if (el_at(rd, ud, 0, &id, &sz, &d) < 0 || id != 0x1A45DFA3 || sz < 0) return -1;               /* the EBML header */
   long long p = d + sz;
@@ -139,6 +140,7 @@ int hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, in
       long long len = 0; for (int i = 0; i < ls; i++) len = len << 8 | fr[q + i]; q += ls;
       if (len < 3 || len > frLen - q) break; /* (domar, second review: never q + len, which a 32-bit long overflows with a length near 2^31) */
       int t = (fr[q] >> 1) & 0x3f; if (t >= 32 && t <= 34 && nf[t - 32] < MAXN) F[t - 32][nf[t - 32]++] = (Nal){ fr + q, (int)len, -1, t };
+      if (t == 39 && (cll || mast)) { VHead h; memset(&h, 0, sizeof h); vhead_hevc_sei(fr + q, (long)len, &h); if (cll && h.cll) *cll = h.cll; if (mast && h.mast) *mast = h.mast; } /* domar (0099) */
       q += len;
     }
     /* A header set of a kind the keyframe carries itself, but not this one: stale (the 2026-11-29 file's keyframes

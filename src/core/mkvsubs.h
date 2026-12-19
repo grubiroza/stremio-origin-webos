@@ -49,6 +49,11 @@ extern volatile int mkvExpectMkv; /* domar (0080): the stream's name says Matros
 int  mkv_key_count(MkvSession *s);
 /* seek previews (development: SB_PREVSPIKE) */
 int  mkv_video_track(MkvSession *s, char *codec, int cap, unsigned char **priv, long *privLen); /* 1 frames usable as stored, 0 not, -1 no video yet */
+/* domar (0099): the first video track's Video element: PixelWidth / Height, FlagInterlaced (1 yes, 2 no, 0 not said), its Colour (transfer and
+   primaries as the VUI codes them, -1 not said; MaxCLL and the mastering peak in nits, 0 not said), its frame rate from DefaultDuration (0 none:
+   not checked, a muxer may write 1 ms), the file's size (0 not known). 1 once listed */
+typedef struct { int width, height, interlaced, trc, prim, cll, mast; double fps; long long size; } MkvVideo;
+int  mkv_video_desc(MkvSession *s, MkvVideo *o);
 int  mkv_key_read(MkvSession *s, NetRange *net, int k, long guess, long maxBytes, unsigned char **frame, long *flen, double *t, long *bytes, int *reqs);
 int  mkv_key_time(MkvSession *s, int k, double *t);
 const char *mkv_url(MkvSession *s);

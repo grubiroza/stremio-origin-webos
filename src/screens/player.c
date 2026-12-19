@@ -31,6 +31,7 @@
 #include <ctype.h>
 #include <strings.h>
 #include <time.h>
+#include <pthread.h>
 #include "core/p2p.h"
 #include "core/waitlines.h"
 #include "platform/plat.h"
@@ -38,6 +39,7 @@
 #include "core/prevspike.h"
 #include "core/seekprev.h"
 #include "core/mkvsubs.h"
+#include "core/vhead.h"
 #include "core/best.h"
 #include "core/trailer.h"
 #include "core/tmdb.h"
@@ -1379,6 +1381,120 @@ static int dvsdr_convert(void) {
           avc ? "H.264 8-bit" : h8 ? "HEVC 8-bit" : "HEVC 10-bit", video_interlaced() ? ", interlaced" : "", bits / 1e6, avc ? 9 : 8, white, peak > white ? ", highlights up to ~500" : "", level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
   return 1;
 }
+/* domar (0099): HDR10 and SDR shown as Dolby Vision decided from the file's head, before the TV is given the file. The
+   two ways above wait for the TV's word on the plain file: it loads, plays (the plain picture on screen 4 to 5 s after
+   the load), says HDR10 or SDR, and only then does the conversion open (2.7 to 3.4 s), its stream load and the picture
+   change to Dolby Vision (2026-12-18, an HDR10 episode resumed at 7 min: Dolby Vision 12.5 s after the load). The file's
+   head says the same: the transfer in its SPS's VUI (PQ 16, HLG 18, SDR), else its Matroska Colour; the size, the
+   frame rate (DefaultDuration, else the VUI's timing; a muxer may write 1 ms, an H.264 VUI 90000), the interlacing
+   (H.264's frame_mbs_only_flag), the bitrate from the file's size and length. HDR10 values the header doesn't carry
+   (most web copies: neither Colour nor an SEI in the hvcC) are the first keyframe's own, read by the converter as it
+   opens (hproxy.c), as the TV read them from the pictures. The same settings, lessons and limits as the TV's way;
+   anything the head doesn't say for sure (no transfer said in a 10-bit HEVC picture with BT.2020 primaries, no frame
+   rate, a head not read) is left to the TV's word as before, and a stream whose name says Matroska waits for its head
+   (as a Dolby Vision one does: dv7_defer_wanted) only while one of these lessons is still open. Over 260 HEVC and 706
+   H.264 files' headers on the PC every SPS was read (tests/vhead), the same as an independent parser read them */
+static int head_fps_ok(double f) { return f >= 10 && f <= 121; }
+/* an HEVC header with no SPS of its own (a web copy's hvcC with no arrays, its Colour not said either): the first
+   keyframe is read for it (one ranged read once the index is in: mkv_key_read), on a thread, while the load waits */
+static struct { unsigned gen; int state; VHead v; } KP; /* state 1 reading, 2 read, 3 failed (for the stream of loadGen) */
+static pthread_mutex_t kpMu = PTHREAD_MUTEX_INITIALIZER;
+typedef struct { MkvSession *s; unsigned gen; int ls; } KpJob;
+static void *kp_run(void *a) {
+  KpJob *j = a; NetRange *net = mkv_dead(j->s) ? NULL : net_range_new(); unsigned char *fr = NULL; long fl = 0, by = 0; int rq = 0; VHead v; int ok = 0; memset(&v, 0, sizeof v);
+  if (net && mkv_key_read(j->s, net, 0, 128 * 1024, 4 << 20, &fr, &fl, NULL, &by, &rq) == 0) ok = vhead_hevc_frame(fr, fl, j->ls, &v);
+  free(fr); net_range_free(net); mkv_release(j->s);
+  pthread_mutex_lock(&kpMu); if (KP.gen == j->gen) { KP.v = v; KP.state = ok ? 2 : 3; } pthread_mutex_unlock(&kpMu);
+  fprintf(stderr, "[dv] the first keyframe: %s (%ld KB, %d request(s))\n", ok ? "its SPS read" : "no SPS read from it", by / 1024, rq); free(j); return NULL;
+}
+static int kp_state(VHead *v) { pthread_mutex_lock(&kpMu); int st = KP.gen == loadGen ? KP.state : 0; if (st == 2 && v) *v = KP.v; pthread_mutex_unlock(&kpMu); return st; }
+static int head_picture(VHead *v, MkvVideo *m, char *vc, size_t vcn, double *fps, long *bits) { /* 1: the head read and its picture's description whole */
+  unsigned char *pr = NULL; long pl = 0; if (mkv_video_track(mkv, vc, (int)vcn, &pr, &pl) < 0 || !pr) { free(pr); return 0; }
+  int ok = strstr(vc, "HEVC") ? vhead_hevc(pr, pl, v) : strstr(vc, "AVC") ? vhead_avc(pr, pl, v) : 0; free(pr);
+  if (!ok && strstr(vc, "HEVC") && kp_state(v) == 2) ok = 1; /* (its first keyframe's SPS) */
+  if (!mkv_video_desc(mkv, m)) return 0;
+  if (!ok && m->trc >= 0) { ok = 1; v->bitDepth = 0; } /* (no SPS: its Colour says the transfer) */
+  if (!ok) return 0;
+  if (v->trc < 0 && m->trc >= 0) { v->trc = m->trc; v->prim = m->prim; } /* (the VUI first: the TV's decoder reads it) */
+  if (m->width > 0 && m->height > 0) { v->width = m->width; v->height = m->height; } /* (the cropped size, as the TV says it) */
+  if (!v->interlaced) v->interlaced = m->interlaced;
+  if (!v->cll && !v->mast) { v->cll = m->cll; v->mast = m->mast; }
+  double f = v->interlaced == 1 && head_fps_ok(v->fps) ? v->fps : head_fps_ok(m->fps) ? m->fps : head_fps_ok(v->fps) ? v->fps : 0;
+  if (v->interlaced == 1 && f > 35) f /= 2; /* (fields, not frames: the TV says 25 for 1080i25) */
+  *fps = f; double sz = m->size > 0 ? (double)m->size : P.st.size > 0 ? P.st.size : P.size, du = mkv_duration(mkv);
+  *bits = sz > 0 && du > 60 ? (long)(sz * 8 / du) : 0;
+  fprintf(stderr, "[dv] the file's head: %s %d-bit, transfer %d, primaries %d, %dx%d, %.3f fps, %s, MaxCLL %d, mastering %d nits, %.1f Mbit/s\n", strstr(vc, "HEVC") ? "HEVC" : "H.264",
+          v->bitDepth, v->trc, v->prim, v->width, v->height, f, v->interlaced == 1 ? "interlaced" : v->interlaced == 2 ? "progressive" : "interlacing not said", v->cll, v->mast, *bits / 1e6);
+  return f > 0 && *bits > 0;
+}
+static int dvhead_convert(void) {
+  if (P.dts.conv || P.dts.dvTried || P.dts.fakeTried || P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !mkv_listed(mkv) || !hls_conv_available()) return 0;
+  const TvCaps *tc = best_caps(); if (!tc || !tc->dv) return 0;
+  int el = 0; if (mkv_dovi(mkv, &el) != 0) return 0; /* (Dolby Vision of its own: dv7_convert's) */
+  VHead v; MkvVideo m; char vc[32] = ""; double fps = 0; long bits = 0;
+  if (!head_picture(&v, &m, vc, sizeof vc, &fps, &bits)) return 0;
+  int hevc = strstr(vc, "HEVC") != NULL;
+  if (v.trc == 16) { /* PQ: HDR10 (dvhdr_convert's way) */
+    if (!hevc) return 0;
+    P.dts.fakeTried = 1;
+    if (!strcmp(store_get("dvHdr10", "true"), "false")) return 0;
+    if (best_learned("hlsHevcOk") == 0 || best_learned("dv81Hls") == 0 || best_learned("dvHdrHls") == 0) { fprintf(stderr, "[dv] HDR10: not shown as Dolby Vision here (this TV has shown before it doesn't take it)\n"); return 0; }
+    if (bits > DVHDR_MAX_BITS) { P.dts.fakeTried = 0; fprintf(stderr, "[dv] HDR10 at about %.0f Mbit/s by the file's size: the TV's word decides\n", bits / 1e6); return 0; } /* (the size counts the sound too: the TV's bitrate is the picture's alone) */
+    int copy = 1, ord = dv7_audio(&copy);
+    if (ord < 0) { fprintf(stderr, "[dv] HDR10, but no audio track can go with it: played as HDR10\n"); return 0; }
+    int level = dvts_level(v.width, v.height, fps), pc, pm; dvts_pick(v.cll, v.mast, &pc, &pm);
+    hls_conv_dv(v.cll, v.mast, level);
+    P.dts.intl = v.interlaced == 1; P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = 8; P.dts.fake = 1; P.dts.dvTried = 1; P.dts.copyA = copy; P.dts.hevc = 1; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
+    hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
+    fprintf(stderr, "[dv] HDR10 (known before loading; MaxCLL %d, mastering %d nits%s): shown as Dolby Vision 8.1, level %d, audio track %d %s, from %.0f s\n",
+            v.cll, v.mast, v.cll || v.mast ? "" : ": the first keyframe's to come", level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
+    return 1; }
+  if (v.prim == 9 || (v.trc >= 0 && v.trc != 1 && v.trc != 2 && v.trc != 6 && v.trc != 14 && v.trc != 15)) return 0; /* (BT.2020 primaries, HLG, a transfer of another kind: the TV's word) */
+  { /* SDR (dvsdr_convert's way): BT.709 / SD primaries and transfer, or none said (the TV says "none" for it too) */
+    int kind = sdr_kind(); if (!kind) return 0; /* (neither: dvsdr_convert says so once the TV has spoken) */
+    if (hevc && kind == 3 && v.bitDepth == 10) { kind = 1; fprintf(stderr, "[dv] the hvcC says 8-bit, its SPS 10: the 10-bit RPU\n"); } /* (some web copies' hvcC says 8 for a 10-bit picture: the SPS is what the decoder reads) */
+    int avc = kind == 2, h8 = kind == 3, fake = avc ? 3 : h8 ? 4 : 2;
+    P.dts.fakeTried = 1;
+    const char *mode = store_get("dvSdr", "on"); if (!strcmp(mode, "off")) return 0;
+    if ((!avc && best_learned("hlsHevcOk") == 0) || best_learned("dv81Hls") == 0 || best_learned(fake_key(fake)) == 0) { fprintf(stderr, "[dv] SDR (%s): not shown as Dolby Vision here (this TV has shown before it doesn't take it)\n", avc ? "H.264" : h8 ? "HEVC 8-bit" : "HEVC"); return 0; }
+    if (bits > DVHDR_MAX_BITS) { P.dts.fakeTried = 0; fprintf(stderr, "[dv] SDR at about %.0f Mbit/s by the file's size: the TV's word decides\n", bits / 1e6); return 0; }
+    int copy = 1, ord = dv7_audio(&copy);
+    if (ord < 0) { fprintf(stderr, "[dv] SDR, but no audio track can go with it: played as SDR\n"); return 0; }
+    int bright = !strcmp(mode, "bright"), level = dvts_level(v.width, v.height, fps), white, peak; dvts_sdr_preset(bright, &white, &peak);
+    hls_conv_dvsdr(bright, avc ? 1 : h8 ? 2 : 0, level);
+    P.dts.intl = v.interlaced == 1; P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = avc ? 9 : 8; P.dts.fake = fake; P.dts.dvTried = 1; P.dts.copyA = copy; P.dts.hevc = !avc; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
+    hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
+    fprintf(stderr, "[dv] SDR (known before loading; %s%s): shown as Dolby Vision %d, SDR base, white %d nits%s, level %d, audio track %d %s, from %.0f s\n",
+            avc ? "H.264 8-bit" : h8 ? "HEVC 8-bit" : "HEVC 10-bit", v.interlaced == 1 ? ", interlaced" : "", avc ? 9 : 8, white, peak > white ? ", highlights up to ~500" : "", level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
+    return 1; }
+}
+/* 1 while the first keyframe is read (or the index it needs is still coming) for an HEVC head that says nothing of its
+   transfer (dts_defer_tick waits, up to its deadline); 0 when there is nothing to wait for */
+static int dvhead_defer_wanted(void);
+static int dvhead_wait(void) {
+  if (P.dts.conv || P.dts.dvTried || P.dts.fakeTried || !mkv_listed(mkv) || !dvhead_defer_wanted()) return 0;
+  int el = 0; if (mkv_dovi(mkv, &el) != 0) return 0;
+  char vc[32] = ""; unsigned char *pr = NULL; long pl = 0; int hv = mkv_video_track(mkv, vc, sizeof vc, &pr, &pl) >= 0 && strstr(vc, "HEVC");
+  VHead v; int has = hv && vhead_hevc(pr, pl, &v), ls = pr && pl > 21 ? (pr[21] & 3) + 1 : 4; free(pr);
+  MkvVideo m; if (!hv || has || (mkv_video_desc(mkv, &m) && m.trc >= 0)) return 0;
+  int st = kp_state(NULL); if (st >= 2) return 0; if (st == 1) return 1;
+  int hi = mkv_has_index(mkv); if (hi == 0) return 0; if (mkv_key_count(mkv) <= 0) return 1; /* (the index first) */
+  KpJob *j = calloc(1, sizeof *j); if (!j) return 0; j->s = mkv; j->gen = loadGen; j->ls = ls; mkv_retain(mkv);
+  pthread_mutex_lock(&kpMu); KP.gen = loadGen; KP.state = 1; pthread_mutex_unlock(&kpMu);
+  pthread_t t; if (pthread_create(&t, NULL, kp_run, j)) { mkv_release(mkv); free(j); pthread_mutex_lock(&kpMu); KP.state = 3; pthread_mutex_unlock(&kpMu); return 0; } pthread_detach(t);
+  fprintf(stderr, "[dv] the file's header has no SPS of its own: its first keyframe read for it\n"); return 1;
+}
+/* a stream whose name says Matroska, on a TV with Dolby Vision, while HDR10 or SDR shown as Dolby Vision may still be
+   tried here: its first load waits for the file's head (dvhead_convert) */
+static int dvhead_defer_wanted(void) {
+  if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available() || best_learned("dv81Hls") == 0) return 0;
+  int hdr = strcmp(store_get("dvHdr10", "true"), "false") && best_learned("hlsHevcOk") != 0 && best_learned("dvHdrHls") != 0;
+  int sdr = strcmp(store_get("dvSdr", "on"), "off") && (best_learned("dvSdr9Hls") != 0 || (best_learned("hlsHevcOk") != 0 && (best_learned("dvSdrHls") != 0 || best_learned("dvSdrH8Hls") != 0)));
+  if (!hdr && !sdr) return 0;
+  const TvCaps *c = best_caps(); if (!c || !c->dv) return 0;
+  char l[1100]; snprintf(l, sizeof l, "%s %s", P.st.filename, P.sname); for (char *q = l; *q; q++) *q = (char)tolower((unsigned char)*q);
+  return strstr(l, "mkv") != NULL;
+}
 /* A stream whose text says Dolby Vision from a Blu-ray (a remux, FEL / MEL) or in a Matroska file, on a TV with Dolby Vision:
    the first load waits for the file's head (a moment), so its picture starts converted instead of switching after a second */
 static int dv7_defer_wanted(void) {
@@ -2501,6 +2617,7 @@ static int dts_defer_wanted(void) {
 static void dts_defer_tick(void) {
   if (P.dts.conv) { P.dts.deferUntil = 0; return; } /* (started meanwhile, from the file's head) */
   int listed = mkv_listed(mkv); if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil) return;
+  if (listed && now_() < P.dts.deferUntil && dvhead_wait()) return; /* domar (0099): the first keyframe on its way */
   P.dts.deferUntil = 0; MkvAudio ma[16]; int m = listed ? mkv_audio_tracks(mkv, ma, 16) : 0, playable = 0, first = -1;
   for (int i = 0; i < m; i++) { VidTrack v; memset(&v, 0, sizeof v); snprintf(v.codec, sizeof v.codec, "%s", ma[i].codec); if (!aud_bad(&v)) playable = 1; else if (first < 0) first = i; }
   fprintf(stderr, "[dts] the file's sound: %d track(s), %s\n", m, !m ? "not read: the TV tries it" : playable ? "one plays here: the TV loads it" : "none plays here");
@@ -2508,6 +2625,7 @@ static void dts_defer_tick(void) {
     if (*want) for (int i = 0; i < m; i++) if (lang_match(ma[i].lang, want)) { ord = i; break; }
     if (dts_convert(ord, "known before loading")) return; }
   if (listed && dv7_convert("known before loading")) return;
+  if (listed && dvhead_convert()) return; /* domar (0099) */
   load_resumed(P.url, 0, 0, 1); /* domar (0082) */
 }
 static void start_video(void) {
@@ -2515,7 +2633,7 @@ static void start_video(void) {
   best_caps_probe(NULL, NULL); /* (once: kept) */
   video_start_silent(pw_wanted()); /* (to be held for its previews: it loads silent) */
   if (P.adopt) { fprintf(stderr, "[player] taking the preview's playback as it plays%s\n", adoptFull ? " (full screen already)" : ""); P.liveT0 = now_(); P.steadyAt = now_() - 1; growPending = !adoptFull; growAt = 0; planeAt = 0; memcpy(planeSent, growR, sizeof planeSent); } /* (it grows once the page under it is pictured) */ /* (already loaded and running) */
-  else if (dts_defer_wanted() || dv7_defer_wanted()) P.dts.deferUntil = now_() + 4; else load_resumed(P.url, 0, 0, 1); /* (domar 0082: at its place) */
+  else if (dts_defer_wanted() || dv7_defer_wanted() || dvhead_defer_wanted()) P.dts.deferUntil = now_() + 4; /* (domar 0099: HDR10 / SDR shown as Dolby Vision too) */ else load_resumed(P.url, 0, 0, 1); /* (domar 0082: at its place) */
   P.ps.on = ps_wanted(); P.ps.v = 0; P.ps.t0 = now_(); sp_verify_reset();
   if (P.ps.on) { double fs = P.st.size > 0 ? P.st.size : P.size; ps_want(P.type, P.id, P.vid, best_dur(P.meta, P.type), P.url, fs); ps_hold(1); fprintf(stderr, "[player] its seek previews from a copy 2.5x lighter if one proves the same cut (the film %.1f GB%s)\n", fs / 1e9, film_heavy() ? ", heavy" : ""); } else ps_cancel(); /* (a light film: its own keyframes; a copy made ahead stops, never beside it) */
   P.pw.on = pw_wanted(); P.pw.held = 0; P.pw.t0 = now_(); P.pw.target = pw_target(); P.pw.eta = 0; P.pw.shown = 0; P.pw.etaShown = 0; P.pw.lastF = -1; P.pw.made = 0; P.pw.slips = 0; P.pw.holdT = 0; P.pw.gainAt = now_(); if (P.pw.on) fprintf(stderr, "[player] previews first: waiting for %d %% of them, the film loading meanwhile (OK plays at once)\n", P.pw.target);
@@ -2525,7 +2643,7 @@ static void start_video(void) {
   /* (domar 0084: no request of the player's own for the stream's size and its server's answer: the file reader's first
      read below gives both, size_from_reader / ask_status) */
   asssubs_close(); if (mkv) { prevspike_stop(); sp_close(); mkv_close(mkv); mkv = NULL; }
-  if (!P.isHls && !P.isTrailer && !strncmp(P.url, "http", 4)) { mkvWantCues = prev_enabled() && !P.isP2p && sp_may_make(); /* (seek previews want the index even with no text track; never for a torrent on a TV) */
+  if (!P.isHls && !P.isTrailer && !strncmp(P.url, "http", 4)) { mkvWantCues = (prev_enabled() && !P.isP2p && sp_may_make()) || (P.dts.deferUntil && dvhead_defer_wanted()); /* (seek previews want the index even with no text track; never for a torrent on a TV) */
     { char l[1100]; snprintf(l, sizeof l, "%s %s", P.st.filename, P.sname); for (char *q = l; *q; q++) *q = (char)tolower((unsigned char)*q); mkvExpectMkv = strstr(l, ".mkv") != NULL; } /* domar (0080): a notice clip through the link first is asked past */
     { double rp = 0; int rs; if (!resume_place(&rp, &rs)) rp = 0; mkv = mkv_open(P.url, rp, P.isP2p); } } /* not Matroska: it gives up after one small read */ /* (domar 0082: the reader starts at the film's place too, as the TV does) */
   load_ext_subs(0); load_addon_subs(0); load_emb_tracks();

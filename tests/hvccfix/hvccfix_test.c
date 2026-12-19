@@ -21,7 +21,8 @@ int main(int argc, char **argv) {
   if (argc < 2) { fprintf(stderr, "usage: hvccfix_test in.mkv [out.mkv]\n"); return 2; }
   in = fopen(argv[1], "rb"); if (!in) { perror("open"); return 2; }
   HvccPatch p[4]; char why[400];
-  int np = hvcc_fix_plan(rd, NULL, p, 4, why, sizeof why);
+  int cll = 0, mast = 0; int np = hvcc_fix_plan(rd, NULL, p, 4, why, sizeof why, &cll, &mast);
+  printf("the first keyframe's HDR10 values: MaxCLL %d, mastering %d nits\n", cll, mast); /* domar (0099) */
   printf("plan %d (%ld reads): %s\n", np, reads, why);
   for (int i = 0; i < np; i++) {
     printf("  patch at %lld, %d B, type %d:", p[i].at, p[i].len, p[i].type);

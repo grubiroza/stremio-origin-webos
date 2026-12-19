@@ -15,7 +15,9 @@ typedef int (*hvcc_read)(void *ud, long long pos, unsigned char *buf, int n);   
 /* reads the Matroska head and the first video block through rd; the patches (up to max) in out, their count (0: the
    header agrees with the keyframe, or nothing to mend), -1 not an HEVC Matroska file or not understood. why: what was
    found, for the log (empty when there is nothing to say) */
-int  hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, int whyn);
+int  hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, int whyn, int *cll, int *mast);
+/* domar (0099): cll / mast (may be NULL): the first keyframe's own HDR10 values (its SEI: MaxCLL, the mastering
+   display's peak in nits), 0 when it carries none; set whenever the keyframe was read */
 /* the patches over n bytes of the file read from pos into buf */
 void hvcc_fix_apply(const HvccPatch *p, int np, long long pos, unsigned char *buf, int n);
 #endif

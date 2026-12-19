@@ -134,7 +134,7 @@ static double mono_s(void);
 #define LANE_BELOW (6 << 20)
 typedef struct { char url[4096]; NetRange *net; long long size; unsigned char *ring; long long start; int len; volatile int *stop; int contig, cap; double rate;
   NetRange *lane[LANES]; int lanesSaid; pthread_t warm[LANES]; int warmOn[LANES];
-  HvccPatch pat[4]; int npat; } Reader; /* cap: the ring's size; rate: bytes a second the last request brought, its wait for the first byte included; lane / warm: the other connections, opened as the conversion opens; domar (0066) pat: the header's stale HEVC parameter sets, made filler on their way to the converter (hvccfix.h) */
+  HvccPatch pat[4]; int npat; int opening; } Reader; /* cap: the ring's size; rate: bytes a second the last request brought, its wait for the first byte included; lane / warm: the other connections, opened as the conversion opens; domar (0066) pat: the header's stale HEVC parameter sets, made filler on their way to the converter (hvccfix.h) */
 static int ring_put(Reader *r, long long at, const unsigned char *b, int n) { /* appends at = start + len */
   for (int i = 0; i < n; ) { int o = (int)((at + i) % r->cap), k = n - i < r->cap - o ? n - i : r->cap - o; memcpy(r->ring + o, b + i, k); i += k; }
   r->len += n; if (r->len > r->cap) { r->start += r->len - r->cap; r->len = r->cap; } return n;
@@ -160,6 +160,7 @@ static int lanes_read(Reader *r, long long at) {
   int ok = 0; long long want = at;
   for (int k = 0; k < LANES; k++) { if (J[k].g > 0 && J[k].at == want) { ring_put(r, want, J[k].b, (int)J[k].g); want += J[k].g; ok = 1; } else break; } /* (in order; a short piece ends it there) */
   for (int k = 0; k < LANES; k++) free(J[k].b);
+  if (ok && r->opening) fprintf(stderr, "[dts] opening: %lld KB at %lld on %d connections in %.0f ms\n", (want - at) / 1024, at, LANES, (mono_s() - t0) * 1000); /* domar (C) */
   if (ok && !r->lanesSaid) { r->lanesSaid = 1; fprintf(stderr, "[dts] one connection brings %.1f Mbit/s: reading on %d at once\n", r->rate * 8 / 1e6, LANES); }
   return ok; }
 static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
@@ -182,7 +183,9 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
       unsigned char *b = NULL; long g = 0; long long total = -1; int st = 0; double t0 = mono_s();
       int e = net_range_get(r->net, r->url, at, want, &b, &g, &total, &st, 15000);
       if (total > 0) r->size = total;
-      if (g > 0) { double dt = mono_s() - t0; if (dt > 0.05 && !(r->stop && *r->stop)) r->rate = (double)g / dt; ring_put(r, at, b, (int)g); free(b); break; }
+      if (g > 0) { double dt = mono_s() - t0; if (dt > 0.05 && !(r->stop && *r->stop)) r->rate = (double)g / dt; ring_put(r, at, b, (int)g); free(b);
+        if (r->opening) fprintf(stderr, "[dts] opening: %ld KB at %lld in %.0f ms\n", g / 1024, at, dt * 1000); /* domar (C): what the opening reads */
+        break; }
       free(b);
       if (r->stop && *r->stop) return -1; /* domar (0098): broken off, not failed: no wait, no try again */
       if (e == NR_OK || (r->size > 0 && at >= r->size)) return 0;
@@ -254,6 +257,7 @@ static void *conv_open(void *a) {
   { int fr = plat_mem_free_mb(); c->rd.cap = fr >= 300 ? RING_BIG : RING; /* domar (0091): the TV's memory before its player takes the film's */
     c->rd.ring = malloc((size_t)c->rd.cap); if (!c->rd.ring && c->rd.cap > RING) { c->rd.cap = RING; c->rd.ring = malloc(RING); }
     fprintf(stderr, "[dts] reading through a ring of %d MiB (TV free %d MB)\n", c->rd.cap >> 20, fr); }
+  c->rd.opening = 1;
   if (!c->rd.net || !c->rd.ring) snprintf(err, sizeof err, "out of memory");
   else if (!dts_load()) snprintf(err, sizeof err, "no converter library");
   else { unsigned char b1; if (rd_read(&c->rd, 0, &b1, 1) < 1) snprintf(err, sizeof err, "the file can't be read"); /* (its first bytes, and its size with them) */
@@ -261,10 +265,14 @@ static void *conv_open(void *a) {
       if (!getenv("SB_DTS_ONE_LANE")) lanes_warm(&c->rd); /* domar (0091): the other connections opened now, after the first read learned where the link leads (they go straight there: no more hits on a link that unlocks the file each time) */
       /* domar (0066): an HEVC Matroska header's parameter sets the keyframes don't carry made filler before the
          converter reads the header (its FFmpeg 7.1.1 would put them after each keyframe's own, and they would win) */
-      char why[400] = ""; int np = hvcc_fix_plan(rd_read, &c->rd, c->rd.pat, 4, why, sizeof why);
+      char why[400] = ""; int kc = 0, km = 0; int np = hvcc_fix_plan(rd_read, &c->rd, c->rd.pat, 4, why, sizeof why, &kc, &km);
+      /* domar (0099): HDR10 shown as Dolby Vision decided from the file's head before the TV saw it: values its header
+         didn't say are the first keyframe's own (the TV read them from the pictures the same way) */
+      if (c->fakeDv && !c->dvSdr && !c->dvCll && !c->dvMast && (kc || km)) { c->dvCll = kc; c->dvMast = km; fprintf(stderr, "[dv] HDR10 values from the first keyframe: MaxCLL %d, mastering %d nits\n", kc, km); }
       if (np > 0) c->rd.npat = np;
       if (why[0]) fprintf(stderr, "[dts] %s\n", why);
       s = D->open(rd_read, &c->rd, c->rd.size, c->ord, c->flags, 2.0, &c->dead, err, sizeof err); } }
+  c->rd.opening = 0;
   pthread_mutex_lock(&mu);
   if (s) { c->src = s; c->info = *D->info(s); c->state = 1; } else { c->state = -1; snprintf(c->err, sizeof c->err, "%s", err[0] ? err : "failed"); }
   pthread_mutex_unlock(&mu);

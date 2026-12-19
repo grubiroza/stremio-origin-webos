@@ -54,7 +54,10 @@ enum { ID_EBML = 0x1A45DFA3, ID_SEGMENT = 0x18538067, ID_SEEKHEAD = 0x114D9B74, 
   ID_BLOCKGROUP = 0xA0, ID_BLOCK = 0xA1, ID_SIMPLEBLOCK = 0xA3, ID_BLOCKDUR = 0x9B,
   ID_CHAPTERS = 0x1043A770, ID_EDITION = 0x45B9, ID_EDHIDDEN = 0x45BD, ID_EDDEFAULT = 0x45DB, ID_ATOM = 0xB6, ID_CHSTART = 0x91, ID_CHEND = 0x92,
   ID_CHHIDDEN = 0x98, ID_CHENABLED = 0x4598, ID_CHDISPLAY = 0x80, ID_CHSTRING = 0x85, ID_AUDIO = 0xE1, ID_CHANNELS = 0x9F, ID_ATTACHMENTS = 0x1941A469,
-  ID_BLOCKADDMAP = 0x41E4, ID_BLOCKADDTYPE = 0x41E7, ID_BLOCKADDEXTRA = 0x41ED };
+  ID_BLOCKADDMAP = 0x41E4, ID_BLOCKADDTYPE = 0x41E7, ID_BLOCKADDEXTRA = 0x41ED,
+  /* domar (0099): the video track's own description */
+  ID_VIDEO = 0xE0, ID_PIXW = 0xB0, ID_PIXH = 0xBA, ID_FLAGINTL = 0x9A, ID_DEFDUR = 0x23E383, ID_COLOUR = 0x55B0, ID_CTRC = 0x55BA, ID_CPRIM = 0x55BB,
+  ID_MAXCLL = 0x55BC, ID_MASTERING = 0x55D0, ID_LUMMAX = 0x55D9 };
 
 /* ---- EBML ---- */
 typedef const unsigned char cu8;
@@ -99,6 +102,7 @@ typedef struct {
   int num, type, n, kind;            /* kind 0 = not text, 1 SubRip-like text, 2 ASS */
   char codec[32], lang[16], bcp[24], name[128]; int def, forced, sdh, encrypted, channels;
   int dvProfile, dvEl;               /* Dolby Vision (its BlockAdditionMapping): the profile (0 none), an enhancement layer */
+  int pw, ph, intl, cTrc, cPrim, cCll, cMast; long long defDur; /* domar (0099): Video: PixelWidth / Height, FlagInterlaced (0 not said, 1 yes, 2 no), Colour (transfer, primaries: -1 not said; MaxCLL, the mastering peak in nits: 0), DefaultDuration (ns) */
   unsigned char *priv; long privLen; int compAlgo; unsigned char *compSet; long compSetLen; int hasComp;
 } Track;
 typedef struct { double t, d; long long cl; long rel; int num; long len; } Point; /* (len: an MP4 keyframe's exact size; cl its place) */
@@ -186,8 +190,23 @@ static int each_addmap(void *c_, unsigned id, long d, long long sz, long at) { C
   if (id == ID_BLOCKADDTYPE) c->which = (int)read_uint(c->b, d, sz);
   else if (id == ID_BLOCKADDEXTRA && sz >= 4) c->pos = d;
   return 0; }
+/* domar (0099): Video, its Colour and MasteringMetadata */
+static int each_mastering(void *c_, unsigned id, long d, long long sz, long at) { Ctx *c = c_; (void)at; if (sz < 0) return 0;
+  if (id == ID_LUMMAX) { double v = read_float(c->b, d, sz); c->t->cMast = v > 0 && v < 20000 ? (int)(v + 0.5) : 0; } return 0; }
+static int each_colour(void *c_, unsigned id, long d, long long sz, long at) { Ctx *c = c_; (void)at; if (sz < 0) return 0;
+  if (id == ID_CTRC) c->t->cTrc = (int)read_uint(c->b, d, sz); else if (id == ID_CPRIM) c->t->cPrim = (int)read_uint(c->b, d, sz);
+  else if (id == ID_MAXCLL) { unsigned long long v = read_uint(c->b, d, sz); c->t->cCll = v < 20000 ? (int)v : 0; }
+  else if (id == ID_MASTERING) each(c->b, c->n, d, d + (long)sz, each_mastering, c);
+  return 0; }
+static int each_video(void *c_, unsigned id, long d, long long sz, long at) { Ctx *c = c_; (void)at; if (sz < 0) return 0;
+  if (id == ID_PIXW) c->t->pw = (int)read_uint(c->b, d, sz); else if (id == ID_PIXH) c->t->ph = (int)read_uint(c->b, d, sz);
+  else if (id == ID_FLAGINTL) c->t->intl = (int)read_uint(c->b, d, sz);
+  else if (id == ID_COLOUR) each(c->b, c->n, d, d + (long)sz, each_colour, c);
+  return 0; }
 static int each_track(void *c_, unsigned id, long d, long long sz, long at) { Ctx *c = c_; Track *t = c->t; (void)at; if (sz < 0) return 0;
   switch (id) {
+    case ID_VIDEO: each(c->b, c->n, d, d + (long)sz, each_video, c); break; /* domar (0099) */
+    case ID_DEFDUR: t->defDur = (long long)read_uint(c->b, d, sz); break;
     case ID_BLOCKADDMAP: { Ctx k = *c; k.which = 0; k.pos = -1; each(c->b, c->n, d, d + (long)sz, each_addmap, &k);
       if (k.pos >= 0 && (k.which == 0x64766343 || k.which == 0x64767643 || k.which == 0x64767743)) { cu8 *r = c->b + k.pos;
         t->dvProfile = r[2] >> 1; t->dvEl = (r[3] >> 1) & 1; } } break;
@@ -207,7 +226,7 @@ static int each_track(void *c_, unsigned id, long d, long long sz, long at) { Ct
   return 0; }
 static int each_tracks(void *c_, unsigned id, long d, long long sz, long at) { Ctx *c = c_; (void)at;
   if (id != ID_TRACKENTRY || sz < 0 || c->info->ntr >= 64) return 0;
-  Track *t = &c->info->tr[c->info->ntr]; memset(t, 0, sizeof *t); strcpy(t->lang, "eng"); t->def = 1;
+  Track *t = &c->info->tr[c->info->ntr]; memset(t, 0, sizeof *t); strcpy(t->lang, "eng"); t->def = 1; t->cTrc = t->cPrim = -1;
   Ctx k = *c; k.t = t; each(c->b, c->n, d, d + (long)sz, each_track, &k);
   if (t->bcp[0] && (!t->lang[0] || !strcmp(t->lang, "und"))) { char *dash = strchr(t->bcp, '-'); if (dash) *dash = 0; snprintf(t->lang, sizeof t->lang, "%s", t->bcp); }
   if (!strcmp(t->lang, "und")) t->lang[0] = 0;
@@ -1030,6 +1049,14 @@ int mkv_key_before(MkvSession *s, double t, double tol, double *out) {
 }
 /* seek previews: the first video track's codec and CodecPrivate (a copy, freed by the caller): 1 when its frames can be
    handed on as stored (no compression, or header stripping put back here), 0 not (zlib, encryption), -1 no video / not read yet */
+/* domar (0099): what the first video track's own elements say of its picture (MkvVideo), once listed: 1, else 0 */
+int mkv_video_desc(MkvSession *s, MkvVideo *o) {
+  memset(o, 0, sizeof *o); o->trc = o->prim = -1; if (!s) return 0; lock(s); int r = 0;
+  if (s->listed) for (int k = 0; k < s->info.ntr; k++) { const Track *t = &s->info.tr[k]; if (t->type != 1) continue;
+    o->width = t->pw; o->height = t->ph; o->interlaced = t->intl == 1 ? 1 : t->intl == 2 ? 2 : 0; o->trc = t->cTrc; o->prim = t->cPrim; o->cll = t->cCll; o->mast = t->cMast;
+    o->fps = t->defDur > 0 ? 1e9 / (double)t->defDur : 0; o->size = s->info.size > 0 ? s->info.size : 0; r = 1; break; }
+  unlock(s); return r;
+}
 int mkv_video_track(MkvSession *s, char *codec, int cap, unsigned char **priv, long *privLen) {
   if (!s) return -1; lock(s); int r = -1; *priv = NULL; *privLen = 0;
   if (s->listed || s->info.haveTracks) for (int k = 0; k < s->info.ntr; k++) { const Track *t = &s->info.tr[k]; if (t->type != 1) continue;
