@@ -267,6 +267,20 @@ most, as many as the RPUs made here ever take. Left as they are, on purpose: ups
 let go with Back before its picture stays the remembered one (Back is no failure; the one before it was often the
 dead link).
 
+## Changes of 2026-12-19, evening: a converted film starts sooner (not reported yet)
+
+A film resumed through the converter waited for segment 0's run before the place's segment began; an HDR10 or SDR film
+went the Dolby Vision way only after the TV had played the plain file and said what it was; the converter's opening
+read the file's end only after its head. Measured on the TV, from OK to the Dolby Vision picture: an HDR10 web copy
+resumed at 7-9 min: 12.5 s before (2026-12-18, the plain picture first), 10.2 s with the first change, 6.1 s with the second, 5.8 s
+with the third (its opening 1.6 s → 0.6 s).
+
+| Commit | What |
+|---|---|
+| [7ff40b2](https://github.com/grubiroza/stremio-origin-webos/commit/7ff40b278def9c6dd1df652c8a6576f0afdddb10) | a conversion's runs take turns by ticket in the order asked; a request for any other segment than the next of the last one asked stops the run in progress, its read in progress too (libcurl's transfer callback: `net_range_stop_on`), and leaves those waiting before it unmade. Segment 0 stopped 52 ms after the place's was asked (1.4 s before) |
+| [2a8f742](https://github.com/grubiroza/stremio-origin-webos/commit/2a8f742eb4e45bf1b80a5fef1e79bf2884e51211) | HDR10 and SDR shown as Dolby Vision decided from the file's head before the TV is given it: `vhead.c` reads the hvcC / avcC (the SPS's VUI transfer and primaries, interlacing, timing; HDR10 SEI), `mkvsubs.c` the Video element (size, FlagInterlaced, DefaultDuration, Colour); an hvcC with no arrays has its first keyframe read for its SPS; HDR10 values the header lacks are the first keyframe's own, read by the converter. HLG, BT.2020 primaries without PQ, an unread head or no frame rate: the TV's word as before. Every SPS of 260 HEVC and 706 H.264 files' headers read on the PC, the same as an independent parser read it (`tests/vhead`) |
+| [e1d71f8](https://github.com/grubiroza/stremio-origin-webos/commit/e1d71f83d8a04b3ac730b2dfdb280d9b97e82180) | the converter reads the file's last 256 KiB (the Cues, a second SeekHead) on a connection of its own while it reads the head, the size from the app's own reader of the file; the opening 1.6 s → 0.5-0.6 s (Real-Debrid and TorBox files) |
+
 ## Local aids (not meant for upstream)
 
 | Commit | What |
