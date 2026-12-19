@@ -41,10 +41,11 @@ void dvts_pick(int maxCll, int mastMax, int *cll, int *mast) {
   for (int i = 0; i < 6; i++) if (c <= CLL[i]) { k = i; break; }
   *cll = CLL[k]; *mast = m;
 }
-int dvts_level(int w, int h, double fps) { /* the smallest level whose pixel rate takes it (Dolby's table, levels 1-10) */
+int dvts_level(int w, int h, double fps) { /* the smallest level whose pixel rate and width take it (Dolby's table, levels 1-10) */
   static const double R[] = { 22118400, 27648000, 49766400, 62208000, 124416000, 199065600, 248832000, 398131200, 497664000, 995328000 };
+  static const int W[] = { 1280, 1280, 1920, 2560, 3840, 3840, 3840, 3840, 3840, 3840 }; /* domar (second review): a 2048x858 scope copy is level 4, not 3 */
   double r = (double)(w > 0 ? w : 3840) * (h > 0 ? h : 2160) * (fps > 1 ? fps : 24);
-  for (int i = 0; i < 10; i++) if (r <= R[i] * 1.001) return i + 1;
+  for (int i = 0; i < 10; i++) if (r <= R[i] * 1.001 && (w > 0 ? w : 3840) <= W[i]) return i + 1;
   return 10;
 }
 /* the same descriptors the converter writes for a real profile 8 picture: the profile (8; 9 for H.264), the level, RPU

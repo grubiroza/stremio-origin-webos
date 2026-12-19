@@ -221,7 +221,7 @@ static int ref_region(const SubSync *j, double lo, double hi, Ref *R) {
   double *RS = malloc((j->nr ? j->nr : 1) * sizeof *RS), *RE = malloc((j->nr ? j->nr : 1) * sizeof *RE), W0 = 1e18, W1 = -1e18; int nR = 0;
   if (!RS || !RE) { free(RS); free(RE); return 0; }
   for (int i = 0; i < j->nr; i++) if (j->r[i].e > lo && j->r[i].s < hi) { RS[nR] = j->r[i].s; RE[nR] = j->r[i].e; nR++; if (j->r[i].s < W0) W0 = j->r[i].s; if (j->r[i].e > W1) W1 = j->r[i].e; }
-  if (nR < 6) { free(RS); free(RE); return 0; }
+  if (nR < 6 || W1 - W0 > 4 * 3600) { free(RS); free(RE); return 0; } /* (domar, second review: by_timing's own bound; one line of a broken subtitle hundreds of hours long asked for hundreds of MB) */
   int N = (int)ceil((W1 - W0) / STEP) + 1; unsigned char *A = calloc(N, 1); int *P = calloc(N + 1, sizeof *P);
   if (!A || !P) { free(A); free(P); free(RS); free(RE); return 0; }
   for (int i = 0; i < nR; i++) { int k0 = (int)floor((RS[i] - W0) / STEP), k1 = (int)floor((RE[i] - W0) / STEP); if (k0 < 0) k0 = 0; if (k1 > N - 1) k1 = N - 1; for (int k = k0; k <= k1; k++) A[k] = 1; }

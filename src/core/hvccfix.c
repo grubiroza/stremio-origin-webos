@@ -59,6 +59,24 @@ static int video_track(const unsigned char *b, long n, long long base, Trk *out)
 /* ---- the parameter sets ---- */
 typedef struct { const unsigned char *b; int len, off, type; } Nal; /* off: within the CodecPrivate (the header's) */
 static const char *kind(int t) { return t == 32 ? "VPS" : t == 33 ? "SPS" : "PPS"; }
+/* a set's own ID (VPS / SPS / PPS), read from its payload with the emulation prevention bytes taken out; -1 not read */
+typedef struct { const unsigned char *b; int n, at; } Bits;
+static int bits_u(Bits *r, int k) { int v = 0; while (k-- > 0) { if (r->at >= r->n * 8) return -1; v = v << 1 | ((r->b[r->at >> 3] >> (7 - (r->at & 7))) & 1); r->at++; } return v; }
+static int bits_ue(Bits *r) { int z = 0; for (;;) { int b = bits_u(r, 1); if (b < 0) return -1; if (b) break; if (++z > 16) return -1; } int v = bits_u(r, z); return v < 0 ? -1 : (1 << z) - 1 + v; }
+static int set_id(const Nal *s) {
+  unsigned char rb[192]; int m = 0, z = 0;
+  for (int i = 2; i < s->len && m < (int)sizeof rb; i++) { if (z >= 2 && s->b[i] == 3) { z = 0; continue; } z = s->b[i] ? 0 : z + 1; rb[m++] = s->b[i]; }
+  Bits r = { rb, m, 0 };
+  if (s->type == 32) return bits_u(&r, 4);   /* vps_video_parameter_set_id */
+  if (s->type == 34) return bits_ue(&r);     /* pps_pic_parameter_set_id */
+  if (bits_u(&r, 4) < 0) return -1; int sub = bits_u(&r, 3); if (sub < 0) return -1; /* SPS: its VPS, sub-layers */
+  r.at += 1 + 88 + 8;                        /* temporal_id_nesting, the general profile_tier_level, general_level_idc */
+  int pp[8] = { 0 }, lp[8] = { 0 };
+  for (int i = 0; i < sub; i++) { pp[i] = bits_u(&r, 1); lp[i] = bits_u(&r, 1); if (pp[i] < 0 || lp[i] < 0) return -1; }
+  if (sub > 0) r.at += 2 * (8 - sub);
+  for (int i = 0; i < sub; i++) r.at += (pp[i] ? 88 : 0) + (lp[i] ? 8 : 0);
+  return bits_ue(&r);                        /* sps_seq_parameter_set_id */
+}
 
 int hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, int whyn) {
   if (why && whyn) why[0] = 0;
@@ -75,23 +93,24 @@ int hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, in
       unsigned char *tb = malloc((size_t)sz); if (!tb) break;
       int got = rd_full(rd, ud, d, tb, (int)sz); haveV = got == sz && video_track(tb, (long)sz, d, &v); free(tb);
       if (!haveV || strcmp(v.codec, "V_MPEGH/ISO/HEVC") || v.cpLen < 23 || v.cpLen > 65536) break;
+      free(cp); /* (a second Tracks element: the first one's let go) */
       cp = malloc((size_t)v.cpLen); if (!cp || rd_full(rd, ud, v.cpAt, cp, (int)v.cpLen) != v.cpLen || cp[0] != 1) break;
     } else if (id == 0x1F43B675) { /* a Cluster: its first block of the video track */
       if (!cp) break;
-      long long ce = sz < 0 ? -1 : d + sz;
-      for (long long q = d; (ce < 0 || q < ce) && !fr; ) {
+      long long ce = sz < 0 ? -1 : d + sz; int els = 0;
+      for (long long q = d; (ce < 0 || q < ce) && !fr && q < FAR && els++ < 4096; ) { /* (domar, second review: as far and as many as a real first Cluster holds before its first picture) */
         unsigned bid; long long bsz, bd; if (el_at(rd, ud, q, &bid, &bsz, &bd) < 0 || bsz < 0) break;
         if (bid >= 0x10000000u) break; /* (a top-level element: an unknown-size Cluster has ended) */
-        long long blk = -1, blen = 0;
+        long long blk = -1, blen = 0; int refd = 0; /* refd: a BlockGroup's ReferenceBlock, a picture that is not a keyframe */
         if (bid == 0xA3) { blk = bd; blen = bsz; }
-        else if (bid == 0xA0) for (long long g = bd; g < bd + bsz; ) { unsigned gid; long long gsz, gd; if (el_at(rd, ud, g, &gid, &gsz, &gd) < 0 || gsz < 0) break; if (gid == 0xA1) { blk = gd; blen = gsz; break; } g = gd + gsz; }
+        else if (bid == 0xA0) { int gn = 0; for (long long g = bd; g < bd + bsz && gn++ < 64; ) { unsigned gid; long long gsz, gd; if (el_at(rd, ud, g, &gid, &gsz, &gd) < 0 || gsz < 0) break; if (gid == 0xA1 && blk < 0) { blk = gd; blen = gsz; } else if (gid == 0xFB) refd = 1; g = gd + gsz; } }
         if (blk >= 0 && blen > 8) {
           unsigned char h[12]; if (rd_full(rd, ud, blk, h, 12) < 12) break;
           int tl = 1; while (tl <= 8 && !(h[0] & (0x80 >> (tl - 1)))) tl++;
           if (tl <= 4) {
             long long tn = h[0] & (0xFF >> tl); for (int i = 1; i < tl; i++) tn = tn << 8 | h[i];
             if (tn == v.num) {
-              if ((h[tl + 2] >> 1) & 3 || (bid == 0xA3 && !(h[tl + 2] & 0x80))) { if (why) snprintf(why, (size_t)whyn, "parameter sets: the first video block is laced or not a keyframe, not looked at"); ret = 0; goto done; }
+              if ((h[tl + 2] >> 1) & 3 || (bid == 0xA3 && !(h[tl + 2] & 0x80)) || (bid == 0xA0 && refd)) { if (why) snprintf(why, (size_t)whyn, "parameter sets: the first video block is laced or not a keyframe, not looked at"); ret = 0; goto done; }
               long long fl = blen - tl - 3; frLen = fl > FRAME_HEAD ? FRAME_HEAD : (long)fl;
               fr = malloc((size_t)frLen); if (!fr || rd_full(rd, ud, blk + tl + 3, fr, (int)frLen) != frLen) { free(fr); fr = NULL; goto done; }
             }
@@ -117,8 +136,8 @@ int hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, in
       }
     }
     for (long q = 0; q + ls <= frLen; ) {
-      long len = 0; for (int i = 0; i < ls; i++) len = len << 8 | fr[q + i]; q += ls;
-      if (len < 3 || q + len > frLen) break;
+      long long len = 0; for (int i = 0; i < ls; i++) len = len << 8 | fr[q + i]; q += ls;
+      if (len < 3 || len > frLen - q) break; /* (domar, second review: never q + len, which a 32-bit long overflows with a length near 2^31) */
       int t = (fr[q] >> 1) & 0x3f; if (t >= 32 && t <= 34 && nf[t - 32] < MAXN) F[t - 32][nf[t - 32]++] = (Nal){ fr + q, (int)len, -1, t };
       q += len;
     }
@@ -127,12 +146,16 @@ int hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, in
        first keyframe's (that one is wrong for the next chunk) but turned into a filler SEI of the same length (payload
        type 3, 0xFF bytes: a prefix SEI may stand before the slices, every decoder skips it), so whatever the converter
        puts in front of a keyframe changes nothing and each keyframe's own sets are the ones used. A header set the
-       keyframe carries as it is, or of a kind it doesn't carry (the header's are then the only ones): left */
-    int np = 0, stale = 0, cant = 0; char said[160] = "";
+       keyframe carries as it is, or of a kind it doesn't carry (the header's are then the only ones): left.
+       domar (second review): nor one whose ID none of the keyframe's sets of its kind has (a header with two PPS, the
+       keyframe repeating one): pictures may still need it, and nothing of the keyframe's own takes its place */
+    int np = 0, stale = 0, cant = 0, other = 0; char said[160] = "";
     for (int t = 0; t < 3; t++) for (int i = 0; i < nh[t] && nf[t]; i++) {
       const Nal *h = &H[t][i]; int same = 0;
       for (int j = 0; j < nf[t] && !same; j++) same = F[t][j].len == h->len && !memcmp(F[t][j].b, h->b, (size_t)h->len);
       if (same) continue;
+      { int hid = set_id(h), over = 0; for (int j = 0; j < nf[t] && !over; j++) { int fid = set_id(&F[t][j]); over = hid < 0 || fid < 0 || fid == hid; } /* (an ID not read: as before, the kind alone) */
+        if (!over) { other++; continue; } }
       stale++;
       int pay = h->len - 5; /* NAL header 2, payloadType 1, payloadSize 1, trailing bits 1 */
       if (pay < 1 || pay > 254 || h->len > (int)sizeof out[0].b || np >= max) { cant++; continue; }
@@ -141,8 +164,9 @@ int hvcc_fix_plan(hvcc_read rd, void *ud, HvccPatch *out, int max, char *why, in
       size_t sl = strlen(said); snprintf(said + sl, sizeof said - sl, "%s%s (%d B; the keyframe's own: %d)", sl ? ", " : "", kind(h->type), h->len, nf[t]);
     }
     if (why) {
-      if (np) snprintf(why, (size_t)whyn, "the file's header holds parameter sets its keyframes don't carry: %s; made filler for the converter, each keyframe's own used%s", said, cant ? " (some could not be)" : "");
+      if (np) snprintf(why, (size_t)whyn, "the file's header holds parameter sets its keyframes don't carry: %s; made filler for the converter, each keyframe's own used%s%s", said, cant ? " (some could not be)" : "", other ? " (one of an ID the keyframe doesn't carry left)" : "");
       else if (stale) snprintf(why, (size_t)whyn, "the file's header holds %d parameter set(s) its keyframes don't carry, which can't be made filler: left as they are", stale);
+      else if (other) snprintf(why, (size_t)whyn, "parameter sets: %d of the header's, of an ID the keyframe doesn't carry, left as they are; the rest the keyframe's own", other);
       else if (nf[0] + nf[1] + nf[2]) snprintf(why, (size_t)whyn, "parameter sets: the header's are the keyframe's own");
     }
     ret = np;

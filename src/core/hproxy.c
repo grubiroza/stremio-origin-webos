@@ -233,9 +233,16 @@ static int dvCll_, dvMast_, dvLevel_ = 6, dvSdr_, dvAvc_;
 void hls_conv_dv(int maxCll, int mastMax, int level) { dvCll_ = maxCll; dvMast_ = mastMax; dvLevel_ = level; dvSdr_ = 0; dvAvc_ = 0; }
 void hls_conv_dvsdr(int bright, int avc, int level) { dvSdr_ = 1 + (bright > 0); dvAvc_ = avc; dvLevel_ = level; dvCll_ = dvMast_ = 0; } /* domar (0057; 0060 avc 1: H.264 as profile 9; 0088 avc 2: HEVC Main, profile 8 with the 8-bit RPU) */
 static Conv *conv; static unsigned convN; /* the current one, under mu */
+static void conv_free(Conv *c) { if (c->src) D->close(c->src); lanes_join(&c->rd); net_range_free(c->rd.net); for (int k = 1; k < LANES; k++) net_range_free(c->rd.lane[k]); free(c->rd.ring); pthread_mutex_destroy(&c->runMu); free(c); }
+static void *conv_free_run(void *a) { plat_thread_background(5); conv_free(a); return NULL; }
 static void conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the opening thread, the current slot) */
   pthread_mutex_lock(&mu); int last = --c->refs == 0; pthread_mutex_unlock(&mu); if (!last) return;
-  if (c->src) D->close(c->src); lanes_join(&c->rd); net_range_free(c->rd.net); for (int k = 1; k < LANES; k++) net_range_free(c->rd.lane[k]); free(c->rd.ring); pthread_mutex_destroy(&c->runMu); free(c);
+  /* domar (second review): a lane still opening its connection (0091: TLS 2-2.5 s, 15 s at most) is waited for on a
+     thread of its own: the last holder is the drawing thread when the player lets go (Back, a failed conversion), and
+     it stood still until the connection was up */
+  int warm = 0; for (int k = 1; k < LANES; k++) warm |= c->rd.warmOn[k];
+  pthread_t t; if (warm && !pthread_create(&t, NULL, conv_free_run, c)) { pthread_detach(t); return; }
+  conv_free(c);
 }
 static Conv *conv_get(unsigned id) { pthread_mutex_lock(&mu); Conv *c = conv && conv->id == id ? conv : NULL; if (c) c->refs++; pthread_mutex_unlock(&mu); return c; }
 static void *conv_open(void *a) {

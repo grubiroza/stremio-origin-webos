@@ -435,9 +435,17 @@ static void ep_back_check(void) {
    kept place (a shorter cut that holds the place is resumed there), and 10 minutes of a file taken for the wrong one
    played make it the film after all (a kept length that was the wrong one never sticks). */
 static struct { int want; char tried[SB_ID + SB_VID + 2]; unsigned tok; int rank; double until, startAt; Stream was, best; } RF;
+/* domar (second review): the decoder holds this film's own load. Before that (a source still being found, the first load
+   held back for the file's head, a conversion opening with nothing loaded yet) it can still hold the trailer that played
+   on the page under the player: its length and time are the trailer's, never taken for the film's (a 150 s trailer was
+   "not the film" of a remembered link, which was then asked for again or forgotten) */
+static int own_media(void) { return P.started && !P.dts.deferUntil && !(P.dts.conv == 1 && !P.live); }
 static int wrong_file(void) {
   if (P.wrong > 0 && video_time() >= 600) { P.wrong = -1; fprintf(stderr, "[player] 10 minutes of it played: the film after all, kept as usual\n"); }
   if (P.wrong) return P.wrong > 0; if (P.isTrailer || !P.id[0] || live_title()) return 0;
+  if (!own_media()) return 0; /* (not known yet: decided once its own length is there) */
+  /* (upstream 1.2's "|| P.startAt < 0" is left out on purpose: a notice clip played from the beginning would run to its
+     end and mark the film watched) */
   double dn = dur(); if (dn <= 0) return 0;
   cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state");
   double d = st && !strcmp(js_str(st, "video_id", ""), P.vid) ? js_num(st, "duration", 0) / 1000 : 0, to = d > 0 ? js_num(st, "timeOffset", 0) / 1000 : 0;
@@ -451,7 +459,7 @@ static int wrong_file(void) {
 /* domar: Trakt hears of this film only: what plays when it is not (wrong_file) is never told, its end neither (at 0 %
    nothing is sent and the item is let go). Trakt marked the episode watched when the notice clip ran to its end */
 static void trakt_end(int ended) { if (wrong_file()) scrobble_player_end(0, dur(), 0); else scrobble_player_end(video_time(), dur(), ended); }
-static void save_progress(int push) { double d = dur(); if (!P.id[0] || P.isTrailer || d <= 0 || live_title() || getenv("SB_PLAY_NOSAVE")) return; if (wrong_file()) return; if (P.loadAt > 0) return; /* (domar 0082: the place asked of the TV not yet confirmed: the kept one stays) */ /* (a live broadcast: no place in Continue Watching, nothing to resume) */ /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
+static void save_progress(int push) { double d = dur(); if (!P.id[0] || P.isTrailer || d <= 0 || live_title() || getenv("SB_PLAY_NOSAVE")) return; if (!own_media()) return; /* (domar: a trailer's place is not the film's) */ if (wrong_file()) return; if (P.loadAt > 0) return; /* (domar 0082: the place asked of the TV not yet confirmed: the kept one stays) */ /* (a live broadcast: no place in Continue Watching, nothing to resume) */ /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
   ep_decide(); if (P.epState != 1) return; /* an earlier episode not watched long enough yet, or a special: the series keeps its place */
   int ep = episodic() && P.next.has && P.next.vid[0];
   if (P.marked && !ep) return; /* watched to the credits, nothing after it: out of Continue Watching (marking it set its place to the start) */
@@ -1245,6 +1253,11 @@ static int aud_copyable(const char *codec) { /* the tracks the stream can carry 
   for (int i = 0; i < 6; i++) if (!strncmp(codec, OK[i], strlen(OK[i]))) return 1; return 0;
 }
 static int mkv_aud_bad(const MkvAudio *a) { VidTrack v; memset(&v, 0, sizeof v); snprintf(v.codec, sizeof v.codec, "%s", a->codec); return aud_bad(&v); }
+/* domar (second review): the track that went with the converted picture plays here as it is in the file. Since 0062 a
+   DTS track is converted to Dolby Digital in the converted stream though this TV plays it from the file, so "copied"
+   (copyA) no longer says that the file as it is plays: a failed Dolby Vision conversion went on to a conversion of the
+   sound alone (and with it its error) instead of the plain file */
+static int plain_ok(void) { if (P.dts.copyA) return 1; if (!mkv) return 0; MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16), o = P.dts.convOrd; return o >= 0 && o < m && !mkv_aud_bad(&ma[o]); }
 /* the track that goes with the converted picture: the default-audio language, else the file's default, else the first;
    one this TV can't decode gives way to one it plays in the same language, else it is converted. -1 none fits */
 static int dv7_audio(int *copy) {
@@ -1377,7 +1390,7 @@ static void dts_conv_tick(void) {
   if (P.dts.conv == 1) {
     char url[256], why[160]; HlsConvInfo ci; int st = hls_conv_poll(url, sizeof url, why, sizeof why, &ci);
     if (!st) return;
-    if (st < 0 && P.dts.dv && P.dts.copyA) { /* the picture only: the file as it is, nothing said */
+    if (st < 0 && P.dts.dv && plain_ok()) { /* the picture only: the file as it is, nothing said (domar: its sound plays here as it is, plain_ok) */
       P.dts.conv = 0; P.dts.dv = 0; P.dts.fake = 0; fprintf(stderr, "[dv] the converter can't take this file (%s): played as it is\n", why);
       if (video_state() == VID_IDLE) { P.live = 0; P.liveT0 = 0; P.didResume = 0; video_load(P.url); }
       return; }
@@ -1418,7 +1431,7 @@ static void dts_conv_failed(const char *why) { /* the converted stream didn't pl
       else if (best_learned(k) != 1) best_learn(k, 0); } /* (a TV that has shown the converted picture as Dolby Vision: this film's trouble, not the TV's; tried again next time) */
     hls_conv_stop(); P.dts.dv = 0; P.dts.fake = 0;
     double at = P.lastPos > 1 ? P.lastPos : P.dts.convAt; P.startAt = at > 1 ? at : P.startAt; P.live = 0; P.liveT0 = 0; P.didResume = 0; P.curAud = -1;
-    if (P.dts.copyA) { P.dts.conv = 0; video_load(P.url); return; }
+    if (plain_ok()) { P.dts.conv = 0; video_load(P.url); return; } /* (domar: its sound plays here as it is) */
     P.dts.conv = 1; P.dts.convAt = P.startAt; P.dts.convT0 = now_(); hls_conv_start(P.url, P.dts.convOrd, conv_flags(P.dts.convOrd));
     fprintf(stderr, "[dts] the sound alone converted from %.0f s\n", P.startAt); return; }
   if (P.dts.hevc) { if (best_learned("hlsHevcOk") == 1) fprintf(stderr, "[dts] HEVC from local HLS has played here before: this file's trouble, the lesson kept\n"); else best_learn("hlsHevcOk", 0); } /* domar: one file turned it off for good, and every conversion after it with it (Dolby Vision too) */
@@ -1879,7 +1892,7 @@ static void rf_begin(void) {
   char names[16][96]; int n = sb_stream_addons(P.type, vid, names, 16), which = -1; for (int i = 0; i < n; i++) if (!strcmp(names[i], RF.was.addon)) { which = i; break; }
   fprintf(stderr, "[player] asking %s for the same file again (%s)\n", which >= 0 ? RF.was.addon : "every addon", RF.was.filename[0] ? "its file name kept" : "no file name kept");
   prepare(vid, RF.startAt, 1); set_status(T("This link has expired. Asking for the same file again\xe2\x80\xa6"));
-  RF.tok = ++nxTok; if (!RF.tok) RF.tok = ++nxTok; RF.until = now_() + 50;
+  RF.tok = ++nxTok; if (!RF.tok) RF.tok = ++nxTok; RF.until = now_() + 62; /* (domar: past the 60 s an addon is given for streams since 0072: one answering in its last ten seconds was not waited for) */
   if (which >= 0) sb_streams_one(P.type, vid, which, rf_part, rf_done, (void *)(uintptr_t)RF.tok); else sb_streams(P.type, vid, rf_part, rf_done, (void *)(uintptr_t)RF.tok);
 }
 static void go_next(void) {
@@ -3007,8 +3020,8 @@ void player_tick(float dt) {
   close_step(); if (P.closing) return;
   if (P.resolving) { const char *st = p2p_status(); if (strcmp(st, status)) set_status(st); return; } /* the art: nothing for a few seconds, then why it is slow ("Finding peers…", "Getting the file list…") */
   VidState vs = video_state();
-  /* Trakt: what plays, every frame (it decides when to tell; trailers and live broadcasts never; domar: nor what is not this film, trakt_end) */
-  if (!P.isTrailer && !live_bcast() && !wrong_file()) { int ep = episodic(); ScrobbleItem si = { P.type, P.id, P.name, P.year, ep ? P.season : -1, ep ? P.episode : -1 };
+  /* Trakt: what plays, every frame (it decides when to tell; trailers and live broadcasts never; domar: nor what is not this film, trakt_end, nor a trailer still in the decoder, own_media) */
+  if (!P.isTrailer && !live_bcast() && own_media() && !wrong_file()) { int ep = episodic(); ScrobbleItem si = { P.type, P.id, P.name, P.year, ep ? P.season : -1, ep ? P.episode : -1 };
     scrobble_player(&si, vs == VID_PLAYING && video_live() ? 1 : paused() ? 2 : 0, video_time(), dur()); }
   if (P.started && mkv && !P.isTrailer && !P.isP2p && !sp_active()) { static double spAt; if (now_() - spAt > 0.1) { spAt = now_(); double t0 = video_time(), b0 = video_buffered_end(); char sk[300]; snprintf(sk, sizeof sk, "%s|%s|%.0f|%.0f", P.id, P.vid, P.size, dur()); sp_player_tick(prev_src_pick(), sk, 0, live_bcast() || !strcmp(P.type, "tv") || !strcmp(P.type, "channel"), t0, dur(), b0 > t0 ? b0 - t0 : -1, (vs == VID_BUFFERING || vs == VID_LOADING) && !P.pw.on, paused() || P.pw.on); } } /* (seek previews not started yet: asked ten times a second, so they start the moment the index is in) */
   { static double last = -9; static int was; double d = dur(); double f = P.seekT >= 0 ? P.seekT : P.hvOn && d > 0 ? P.hvP * d : -1; int on = f >= 0; /* the remote's scrub, or the pointer over the bar: its pictures first (told as it moves) */

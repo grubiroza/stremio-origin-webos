@@ -123,7 +123,9 @@ static int put_frame(Afill *f, const AfillFrame *fr, int64_t pts) {
 static int release(Afill *f, int64_t from, int64_t to, int alignEnd) {
   const AfillFrame *fr = f->eac3 >= 0 && f->audPid >= 0 && tsdiff(to, from) > 0 ? pick(f) : NULL;
   if (fr && f->next >= 0 && llabs(tsdiff(f->next, from)) < FD) { from = f->next; alignEnd = 0; } /* right after the segment before's silence: on from where it ended, no gap between them */
-  int64_t n = fr && tsdiff(to, from) > 0 ? tsdiff(to, from) / FD : 0, k = 0, first = alignEnd ? to - n * FD : from;
+  int64_t n = fr && tsdiff(to, from) > 0 ? tsdiff(to, from) / FD : 0, k = 0;
+  if (n > 60 * 90000 / FD) n = 60 * 90000 / FD; /* (domar, second review: a minute at most, a segment's length many times over; a made-up file's times asked for hours of it) */
+  int64_t first = alignEnd ? to - n * FD : from;
   if (n > 0) { f->everFilled = 1; f->next = (first + n * FD) & PTS_MASK; }
   for (int off = 0; off < f->holdN; off += TSP) { uint8_t *t = f->hold + off;
     if (k < n && t[0] == 0x47 && (t[1] & 0x40) && ((((t[1] & 0x1f) << 8) | t[2]) == f->vidPid)) { int64_t d = -1; if (pes_ts(t, &d, NULL) >= 0)

@@ -298,8 +298,12 @@ static int cat_strike(const CatReq *r, int how) { char k[SB_CAT_URL + 8]; snprin
   if (was > 0 && was != launchId()) return 1; if (was != launchId()) fprintf(stderr, "[addon] a list answered without channels: kept, dropped if the next launch finds it so too\n"); char v[24]; int n = snprintf(v, sizeof v, "%ld", launchId()); cache_write(k, (const unsigned char *)v, (size_t)n); return 0; }
 static void cat_drop(CatReq *r, void (*cb)(ItemList *, int, void *), void *ud) { cache_write(r->key, (const unsigned char *)"[]", 2); fprintf(stderr, "[addon] a list the addon no longer serves: its kept copy dropped\n");
   ItemList *l = calloc(1, sizeof *l); l->items = calloc(1, sizeof(Item)); l->total = -2; cb(l, 0, ud); }
-typedef struct { CatReq *r; cJSON *j; ItemList *l; int st, same, fresh, cached, age, none, gone; } CatJob;
+typedef struct { CatReq *r; cJSON *j; ItemList *l; int st, same, fresh, cached, age, none, gone, empty; } CatJob; /* domar: empty, a Home row's answer with an empty list */
 static void cat_work(CatJob *k);
+/* domar (second review): a Home row kept whole (0093, "cata:") goes the big lists' way for its items only. It is asked
+   as the small Home rows are (45 s: an addon that makes its lists on demand), and its empty answer is an empty row
+   (no retries), its kept copy never dropped on one: those are the TV channels' lists' own rules */
+static int cat_home(const CatReq *r) { return !strncmp(r->key, "cata:", 5); }
 /* the big lists asked this launch (drawing thread only): the once-a-launch recheck skips those already asked */
 static int big_asked(const char *url, int mark) { static unsigned H[256]; unsigned h = 2166136261u; for (const char *p = url; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u; if (!h) h = 1;
   unsigned i = h & 255; for (int n = 0; n < 256 && H[i]; n++, i = (i + 1) & 255) if (H[i] == h) return 1; if (mark && !H[i]) H[i] = h; return 0; }
@@ -353,19 +357,20 @@ static void cat_work(CatJob *k) {
     { AddonCache h; addon_cache_hints(k->j, &h); char hk[SB_CAT_URL + 8], v[24]; snprintf(hk, sizeof hk, "cah:%s", r->url); int n = snprintf(v, sizeof v, "%ld", h.maxAge > 0 ? h.maxAge : 0); cache_write(hk, (unsigned char *)v, (size_t)n); }
     if (getenv("SB_SLOWLOG")) fprintf(stderr, "[cat] %d metas, %d kept, on its own thread: %u ms (%s)\n", cJSON_GetArraySize(metas), r->n, SDL_GetTicks() - tq0, k->same ? "same" : k->fresh ? "fresh copy shown" : "new");
     free(txt); k->l = l; }
+  else if (cat_home(r)) { k->none = 1; k->empty = metas != NULL; } /* domar: as a small Home row (on_catalog): a kept copy stays, an empty list is an empty row */
   else { k->none = 1; int g = cat_gone(k->st, k->j); k->gone = g && r->cachedJson && cat_strike(r, g); } /* (no answer, 5xx, 429: nothing counted, nothing cleared) */
   net_json_free(k->j); k->j = NULL;
 }
 static void on_cat_job(int st, const unsigned char *b, size_t n, void *ud) { (void)st; (void)b; (void)n; CatJob *k = ud; CatReq *r = k->r;
   if (k->l) { if (!k->same && !k->fresh) r->cb(k->l, 0, r->ud); else itemlist_free(k->l); }
   else if (k->gone) cat_drop(r, r->cb, r->ud);
-  else if (k->none && !r->cachedJson) { ItemList *l = calloc(1, sizeof *l); l->items = calloc(1, sizeof(Item)); l->total = -1; r->cb(l, 0, r->ud); } /* no answer at all: -1 */
+  else if (k->none && !r->cachedJson) { ItemList *l = calloc(1, sizeof *l); l->items = calloc(1, sizeof(Item)); l->total = k->empty ? 0 : -1; r->cb(l, 0, r->ud); } /* no answer at all: -1 (domar: a Home row's empty list: 0) */
   free(r->cachedJson); free(r); free(k); }
 /* a big list's kept copy: read and turned into items off the drawing thread too, then asked for as before */
 static void on_cat_cached(int st, const unsigned char *b, size_t n, void *ud) { (void)st; (void)b; (void)n; CatJob *k = ud; CatReq *r = k->r;
   if (k->l) r->cb(k->l, 1, r->ud);
   if (k->age) { free(r->cachedJson); free(r); free(k); return; } /* (younger than the addon's cacheMaxAge: no request) */
-  free(k); big_asked(r->url, 1); if (traktrows_is(r->url)) traktrows_fetch(r->url, on_catalog, r); else net_get(r->url, on_catalog, r); }
+  free(k); big_asked(r->url, 1); if (traktrows_is(r->url)) traktrows_fetch(r->url, on_catalog, r); else if (cat_home(r)) net_get_timeout(r->url, 45000, on_catalog, r); /* domar (cat_home) */ else net_get(r->url, on_catalog, r); }
 static void *cat_cached_run(void *a) { plat_thread_background(5); CatJob *k = a; CatReq *r = k->r;
   size_t cl; unsigned char *t = cache_read(r->key, 0, &cl);
   if (t) { cJSON *c = cJSON_Parse((const char *)t); if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) { r->cachedJson = (char *)t; if (!r->force) k->l = list_from_metas(c, r->type, r->n); } else free(t); cJSON_Delete(c); }
