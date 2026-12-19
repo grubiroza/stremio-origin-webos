@@ -449,7 +449,11 @@ static int wrong_file(void) {
   double dn = dur(); if (dn <= 0) return 0;
   cJSON *l = lib_get(P.id); const cJSON *st = js_obj(l, "state");
   double d = st && !strcmp(js_str(st, "video_id", ""), P.vid) ? js_num(st, "duration", 0) / 1000 : 0, to = d > 0 ? js_num(st, "timeOffset", 0) / 1000 : 0;
-  if (!(d > 0 && to > 5 && dn < d * 0.5 && (dn < 600 || to > dn - 30))) { P.wrong = -1; RF.tried[0] = 0; return 0; }
+  /* (domar, 2026-12-19: also where the kept place is still at the start. An episode begun for 3 s the night before, its
+     link bound to the line's address of then, played the two-minute notice clip as the episode: Back kept "120 of
+     120 s", and the series went on to the next episode. A file under 10 minutes and under half the kept length is
+     not the film wherever the place is) */
+  if (!(d > 0 && dn < d * 0.5 && (dn < 600 || to > dn - 30))) { P.wrong = -1; RF.tried[0] = 0; return 0; }
   P.wrong = 1; fprintf(stderr, "[player] not the film this place was kept in (%.0f s long, that one %.0f s, the place at %.0f s): nothing kept or marked\n", dn, d, to);
   { char k[SB_ID + SB_VID + 2]; snprintf(k, sizeof k, "%s_%s", P.id, P.vid); /* once for a title: the same file asked for again, by the next frame */
     if (strcmp(RF.tried, k) && P.st.addon[0] && !P.isP2p && !P.closing) { snprintf(RF.tried, sizeof RF.tried, "%s", k); RF.want = 1; return 1; } }
