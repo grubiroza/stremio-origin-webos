@@ -1220,6 +1220,8 @@ static void auto_audio(void) {
    Not for a stream that isn't a plain http file, nor HEVC where this TV showed it can't play it from HLS. tvIdx: the
    track in the TV's list (the same order as the file's), -1 the first DTS / TrueHD one. 1 started */
 static int dv7_wanted(void);
+/* domar (0100): a conversion started with the file's size from its reader (hproxy reads the file's end beside its start) */
+static void conv_start(const char *url, int ord, int flags) { long long sz = 0; int st = 0; if (!(mkv && mkv_head_answer(mkv, &sz, &st) && sz > 0)) sz = P.st.size > 0 ? (long long)P.st.size : P.size > 0 ? (long long)P.size : 0; hls_conv_size(sz); hls_conv_start(url, ord, flags); }
 static int dts_convert(int tvIdx, const char *why) {
   if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available()) return 0;
   char vc[32] = ""; int hevc = mkv_video_codec(mkv, vc, sizeof vc) ? strstr(vc, "HEVC") != NULL : has_word(P.sname, "hevc") || has_word(P.sname, "x265") || has_word(P.sname, "h265");
@@ -1228,7 +1230,7 @@ static int dts_convert(int tvIdx, const char *why) {
   if (ord >= m || (ord >= 0 && !aud_kind(ma[ord].codec))) ord = -1; /* (the TV's list and the file's disagree: the first DTS / TrueHD one) */
   P.dts.conv = 1; P.dts.convOrd = ord; P.dts.hevc = hevc; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
   P.dts.dv = dv7_wanted(); P.dts.copyA = 0; P.dts.dvTried = 1; /* a profile 7 picture: 8.1 in the same run */
-  hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0));
+  conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0));
   fprintf(stderr, "[dts] path c: converting audio track %d (%s, %s%s) at %.0f s\n", ord, why, hevc ? "HEVC" : vc[0] ? vc : "video", P.dts.dv == 7 ? ", Dolby Vision 7 as 8.1" : P.dts.dv ? ", Dolby Vision kept" : "", P.dts.convAt);
   toast(T("Converting the sound for this TV…"), 4000, NULL);
   return 1;
@@ -1287,7 +1289,7 @@ static int dv7_convert(const char *why) {
   P.dts.dvTried = 1; int copy = 1, ord = dv7_audio(&copy);
   if (ord < 0) { fprintf(stderr, "[dv] profile %d, but no audio track can go with it: played as it is\n", prof); return 0; }
   P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = prof; P.dts.copyA = copy; P.dts.hevc = 1; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
-  hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (prof == 7 ? HC_DV81 : 0) | (copy ? HC_COPYAUDIO : 0));
+  conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (prof == 7 ? HC_DV81 : 0) | (copy ? HC_COPYAUDIO : 0));
   fprintf(stderr, "[dv] profile %d (%s): the picture %s, audio track %d %s, from %.0f s\n", prof, why, prof == 7 ? "as 8.1" : "as it is, its Dolby Vision kept", ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
   return 1;
 }
@@ -1323,7 +1325,7 @@ static int dvhdr_convert(void) {
   int level = dvts_level(video_width(), video_height(), video_fps()), pc, pm; dvts_pick(cll, mast, &pc, &pm);
   hls_conv_dv(cll, mast, level);
   P.dts.intl = video_interlaced(); P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = 8; P.dts.fake = 1; P.dts.dvTried = 1; P.dts.copyA = copy; P.dts.hevc = 1; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
-  hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
+  conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
   fprintf(stderr, "[dv] HDR10 (MaxCLL %d, mastering %d nits, %.1f Mbit/s): shown as Dolby Vision 8.1, static values for %d / %d nits, level %d, audio track %d %s, from %.0f s\n",
           cll, mast, bits / 1e6, pc, pm, level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
   return 1;
@@ -1376,7 +1378,7 @@ static int dvsdr_convert(void) {
   int bright = !strcmp(mode, "bright"), level = dvts_level(video_width(), video_height(), video_fps()), white, peak; dvts_sdr_preset(bright, &white, &peak);
   hls_conv_dvsdr(bright, avc ? 1 : h8 ? 2 : 0, level);
   P.dts.intl = video_interlaced(); P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = avc ? 9 : 8; P.dts.fake = fake; P.dts.dvTried = 1; P.dts.copyA = copy; P.dts.hevc = !avc; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
-  hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
+  conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
   fprintf(stderr, "[dv] SDR (%s%s, %.1f Mbit/s): shown as Dolby Vision %d, SDR base, white %d nits%s, level %d, audio track %d %s, from %.0f s\n",
           avc ? "H.264 8-bit" : h8 ? "HEVC 8-bit" : "HEVC 10-bit", video_interlaced() ? ", interlaced" : "", bits / 1e6, avc ? 9 : 8, white, peak > white ? ", highlights up to ~500" : "", level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
   return 1;
@@ -1445,7 +1447,7 @@ static int dvhead_convert(void) {
     int level = dvts_level(v.width, v.height, fps), pc, pm; dvts_pick(v.cll, v.mast, &pc, &pm);
     hls_conv_dv(v.cll, v.mast, level);
     P.dts.intl = v.interlaced == 1; P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = 8; P.dts.fake = 1; P.dts.dvTried = 1; P.dts.copyA = copy; P.dts.hevc = 1; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
-    hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
+    conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
     fprintf(stderr, "[dv] HDR10 (known before loading; MaxCLL %d, mastering %d nits%s): shown as Dolby Vision 8.1, level %d, audio track %d %s, from %.0f s\n",
             v.cll, v.mast, v.cll || v.mast ? "" : ": the first keyframe's to come", level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
     return 1; }
@@ -1463,7 +1465,7 @@ static int dvhead_convert(void) {
     int bright = !strcmp(mode, "bright"), level = dvts_level(v.width, v.height, fps), white, peak; dvts_sdr_preset(bright, &white, &peak);
     hls_conv_dvsdr(bright, avc ? 1 : h8 ? 2 : 0, level);
     P.dts.intl = v.interlaced == 1; P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = avc ? 9 : 8; P.dts.fake = fake; P.dts.dvTried = 1; P.dts.copyA = copy; P.dts.hevc = !avc; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
-    hls_conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
+    conv_start(P.url, ord, (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (copy ? HC_COPYAUDIO : 0) | HC_FAKEDV);
     fprintf(stderr, "[dv] SDR (known before loading; %s%s): shown as Dolby Vision %d, SDR base, white %d nits%s, level %d, audio track %d %s, from %.0f s\n",
             avc ? "H.264 8-bit" : h8 ? "HEVC 8-bit" : "HEVC 10-bit", v.interlaced == 1 ? ", interlaced" : "", avc ? 9 : 8, white, peak > white ? ", highlights up to ~500" : "", level, ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
     return 1; }
@@ -1515,7 +1517,7 @@ static void dts_conv_tick(void) {
       if (video_state() == VID_IDLE) { P.live = 0; P.liveT0 = 0; P.didResume = 0; video_load(P.url); }
       return; }
     if (st < 0 && P.dts.dv) { /* the picture couldn't be converted: the sound alone */
-      fprintf(stderr, "[dv] the converter can't take this picture (%s): the sound alone\n", why); P.dts.dv = 0; P.dts.fake = 0; hls_conv_start(P.url, P.dts.convOrd, conv_flags(P.dts.convOrd)); return; }
+      fprintf(stderr, "[dv] the converter can't take this picture (%s): the sound alone\n", why); P.dts.dv = 0; P.dts.fake = 0; conv_start(P.url, P.dts.convOrd, conv_flags(P.dts.convOrd)); return; }
     if (st < 0) { P.dts.conv = 0; P.dts.gaveUp = 1; fprintf(stderr, "[dts] conversion failed: %s\n", why); toast(T("This TV can’t play this video’s sound (DTS or TrueHD)"), 6000, NULL);
       if (video_state() == VID_IDLE) { P.live = 0; P.liveT0 = 0; P.didResume = 0; video_load(P.url); } /* the picture as before, without its sound */
       return; }
@@ -1552,7 +1554,7 @@ static void dts_conv_failed(const char *why) { /* the converted stream didn't pl
     hls_conv_stop(); P.dts.dv = 0; P.dts.fake = 0;
     double at = P.lastPos > 1 ? P.lastPos : P.dts.convAt; P.startAt = at > 1 ? at : P.startAt; P.live = 0; P.liveT0 = 0; P.didResume = 0; P.curAud = -1;
     if (plain_ok()) { P.dts.conv = 0; video_load(P.url); return; } /* (domar: its sound plays here as it is) */
-    P.dts.conv = 1; P.dts.convAt = P.startAt; P.dts.convT0 = now_(); hls_conv_start(P.url, P.dts.convOrd, conv_flags(P.dts.convOrd));
+    P.dts.conv = 1; P.dts.convAt = P.startAt; P.dts.convT0 = now_(); conv_start(P.url, P.dts.convOrd, conv_flags(P.dts.convOrd));
     fprintf(stderr, "[dts] the sound alone converted from %.0f s\n", P.startAt); return; }
   if (P.dts.hevc) { if (best_learned("hlsHevcOk") == 1) fprintf(stderr, "[dts] HEVC from local HLS has played here before: this file's trouble, the lesson kept\n"); else best_learn("hlsHevcOk", 0); } /* domar: one file turned it off for good, and every conversion after it with it (Dolby Vision too) */
   hls_conv_stop(); P.dts.conv = 0; P.dts.gaveUp = 1; fail(T("This TV can’t play this video’s sound (DTS or TrueHD)"));
@@ -2370,7 +2372,7 @@ static void choose(TItem *it) {
     { MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16); if (ord >= 0 && ord < m) show_pref_aud(ma[ord].lang, NULL); }
     if (P.dts.conv == 2 && ord != P.dts.convOrd && ord >= 0) { P.dts.convOrd = ord; P.dts.conv = 1; P.dts.convAt = video_time(); P.dts.convT0 = now_();
       int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO);
-      video_unload(); P.live = 0; P.liveT0 = 0; hls_conv_start(P.url, ord, fl); fprintf(stderr, "[dts] audio track %d instead (%s)\n", ord, P.dts.copyA ? "copied" : "converted"); }
+      video_unload(); P.live = 0; P.liveT0 = 0; conv_start(P.url, ord, fl); fprintf(stderr, "[dts] audio track %d instead (%s)\n", ord, P.dts.copyA ? "copied" : "converted"); }
     render_tray(0); }
   else if (it->k == 4 && P.tray.kind == 3 && it->i == (P.curAud >= 0 ? P.curAud : video_audio_current())) { /* the track that already plays (the only one, often): nothing to switch, the tray closes; still the show's choice from now on (from Android TV's 10c87a66) */
     P.autoAudDone = 1; { VidTrack ts[16]; int n = video_audio_tracks(ts, 16); for (int i = 0; i < n; i++) if (ts[i].idx == it->i) show_pref_aud(ts[i].lang, ts[i].name); } fprintf(stderr, "[audio] the track playing chosen again: the tray closes\n"); close_tray(); }
@@ -2900,7 +2902,7 @@ void player_cast_track(const char *kind, const char *id, int ms) {
     if (!strncmp(id, "conv:", 5)) { int ord = atoi(id + 5);
       { MkvAudio ma[16]; int m = mkv ? mkv_audio_tracks(mkv, ma, 16) : 0; if (ord >= 0 && ord < m) show_pref_aud(ma[ord].lang, NULL); } /* (as the tray's pick) */
       if (P.dts.conv == 2 && ord != P.dts.convOrd && ord >= 0) { P.dts.convOrd = ord; P.dts.conv = 1; P.dts.convAt = video_time(); P.dts.convT0 = now_();
-        int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO); video_unload(); P.live = 0; P.liveT0 = 0; hls_conv_start(P.url, ord, fl); fprintf(stderr, "[dts] audio track %d instead (phone)\n", ord); } }
+        int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO); video_unload(); P.live = 0; P.liveT0 = 0; conv_start(P.url, ord, fl); fprintf(stderr, "[dts] audio track %d instead (phone)\n", ord); } }
     else { int ai = atoi(id); P.autoAudDone = 1; set_audio(ai); VidTrack ts[16]; int n = video_audio_tracks(ts, 16); for (int i = 0; i < n; i++) if (ts[i].idx == ai) show_pref_aud(ts[i].lang, ts[i].name); }
     refresh_tray(3); }
 }

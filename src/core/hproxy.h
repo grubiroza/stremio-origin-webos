@@ -16,6 +16,7 @@ enum { HC_NOINDEX = 1, HC_DV81 = 2, HC_COPYAUDIO = 4, HC_FAKEDV = 8 }; /* the fi
 int  hls_conv_available(void);                                  /* the converter library is installed */
 void hls_conv_dv(int maxCll, int mastMax, int level);          /* domar: for the next hls_conv_start with HC_FAKEDV: the film's HDR10 values (nits) and the Dolby Vision level */
 void hls_conv_dvsdr(int bright, int avc, int level);            /* domar (0057): for the next hls_conv_start with HC_FAKEDV: an SDR picture (bright: dvts_new_sdr; 0060 avc 1: H.264, profile 9; 0088 avc 2: HEVC Main 8-bit) */
+void hls_conv_size(long long size);                             /* domar (0100): for the next hls_conv_start: the file's size as the app's reader of it was told (0 not known): its end is read beside its start */
 void hls_conv_start(const char *url, int audioOrd, int flags);  /* audioOrd among the file's audio tracks (-1 the first DTS / TrueHD) */
 int  hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *info); /* 0 opening, 1 ready (url to load), -1 failed (why) */
 void hls_conv_stop(void);

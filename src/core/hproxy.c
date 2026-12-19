@@ -134,13 +134,31 @@ static double mono_s(void);
 #define LANE_BELOW (6 << 20)
 typedef struct { char url[4096]; NetRange *net; long long size; unsigned char *ring; long long start; int len; volatile int *stop; int contig, cap; double rate;
   NetRange *lane[LANES]; int lanesSaid; pthread_t warm[LANES]; int warmOn[LANES];
-  HvccPatch pat[4]; int npat; int opening; } Reader; /* cap: the ring's size; rate: bytes a second the last request brought, its wait for the first byte included; lane / warm: the other connections, opened as the conversion opens; domar (0066) pat: the header's stale HEVC parameter sets, made filler on their way to the converter (hvccfix.h) */
+  HvccPatch pat[4]; int npat; int opening; long long sizeHint; struct TailPf *tail; } Reader; /* cap: the ring's size; rate: bytes a second the last request brought, its wait for the first byte included; lane / warm: the other connections, opened as the conversion opens; domar (0066) pat: the header's stale HEVC parameter sets, made filler on their way to the converter (hvccfix.h) */
 static int ring_put(Reader *r, long long at, const unsigned char *b, int n) { /* appends at = start + len */
   for (int i = 0; i < n; ) { int o = (int)((at + i) % r->cap), k = n - i < r->cap - o ? n - i : r->cap - o; memcpy(r->ring + o, b + i, k); i += k; }
   r->len += n; if (r->len > r->cap) { r->start += r->len - r->cap; r->len = r->cap; } return n;
 }
 typedef struct { NetRange *net; const char *url; long long at; int want; unsigned char *b; long g; long long total; int e, st; } LaneJob;
 static void *lane_run(void *x) { LaneJob *j = x; j->e = net_range_get(j->net, j->url, j->at, j->want, &j->b, &j->g, &j->total, &j->st, 15000); return NULL; }
+/* domar (0100): the file's end read beside its start as the conversion opens. Matroska keeps its index (Cues) and often
+   a second SeekHead or Tags at the end: the demuxer reads the head, then jumps there (two reads of its own, 0.15 s on a
+   TorBox file, 0.65 s on a Real-Debrid one: each waits for its first byte), then back. The last 256 KiB come on a
+   connection of their own while the head is read (the file's size from the app's own reader of it: hls_conv_size) */
+#define TAIL_PF (256 << 10)
+typedef struct TailPf { LaneJob j; pthread_t th; int on, joined; } TailPf;
+static void tail_join(Reader *r) { if (r->tail && r->tail->on && !r->tail->joined) { pthread_join(r->tail->th, NULL); r->tail->joined = 1; } }
+static void tail_free(Reader *r) { if (!r->tail) return; tail_join(r); net_range_free(r->tail->j.net); free(r->tail->j.b); free(r->tail); r->tail = NULL; }
+static void tail_start(Reader *r, volatile int *stop) {
+  if (r->sizeHint < 8 * TAIL_PF || !strncmp(r->url, "http://127.0.0.1", 16)) return; /* (a local stream, or a small one: nothing to gain) */
+  TailPf *t = calloc(1, sizeof *t); if (!t) return; t->j.net = net_range_new(); if (!t->j.net) { free(t); return; } net_range_stop_on(t->j.net, stop);
+  t->j.url = r->url; t->j.at = r->sizeHint - TAIL_PF; t->j.want = TAIL_PF; r->tail = t; t->on = !pthread_create(&t->th, NULL, lane_run, &t->j); }
+/* a read in the prefetched end: its bytes become the ring's window (1), else 0 (the end's size not as said, or it failed) */
+static int tail_take(Reader *r, long long pos) {
+  TailPf *t = r->tail; if (!t || !t->on || pos < t->j.at || pos >= t->j.at + t->j.want) return 0;
+  tail_join(r); if (t->j.g <= 0 || pos >= t->j.at + t->j.g || (t->j.total > 0 && r->size > 0 && t->j.total != r->size)) return 0;
+  r->start = t->j.at; r->len = 0; ring_put(r, t->j.at, t->j.b, (int)t->j.g); r->contig = 0;
+  if (r->opening) fprintf(stderr, "[dts] opening: %d KB at %lld from the end read beside the head\n", (int)(t->j.g / 1024), pos); return 1; }
 /* the lanes' connections opened as the conversion opens (TLS took 2 to 2.5 s each on a one-core TV): one small read each */
 static void *lane_warm(void *x) { LaneJob *j = x; j->e = net_range_get(j->net, j->url, 0, 1, &j->b, &j->g, &j->total, &j->st, 15000); free(j->b); free(j); return NULL; }
 static void lanes_warm(Reader *r) { if (!strncmp(r->url, "http://127.0.0.1", 16)) return; /* (a local stream: nothing to warm) */
@@ -169,6 +187,7 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
     long long end = r->start + r->len, at = pos;
     if (r->len && pos >= end && pos - end < (1 << 20)) at = end; else { r->start = pos; r->len = 0; } /* a short hop forward reads through */
     net_range_stop_on(r->net, r->stop); /* domar (0098): a run stopped breaks its read in progress off too (a request for another segment, the conversion's end) */
+    if (tail_take(r, pos)) goto have; /* domar (0100) */
     /* reading on: larger requests; a seek's first look: a small one. Each request waits for its first byte (a third
        of a second on a debrid server), so at 2 MiB a time a 65 Mbit/s line was read at 15 to 28 Mbit/s and a 20 Mbit/s
        film fell behind (the TV stopped to buffer every half minute): a request is as large as the line brought in the
@@ -194,6 +213,7 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
     }
   got:
     r->contig = at == end ? r->contig + 1 : 0;
+  have:
     if (!(pos >= r->start && pos < r->start + r->len)) return -1;
   }
   int k = (int)(r->start + r->len - pos); if (k > n) k = n;
@@ -236,17 +256,19 @@ static int rss_mb(void) {
 typedef struct Conv { unsigned id; int ord, flags, state, refs, running, lastAsked; unsigned tick, turn, jumpAt; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; double t0;
   int fakeDv, dvCll, dvMast, dvLevel, dvSdr, dvAvc; DvtsCarry dvCarry; AfillCarry afCarry; } Conv; /* domar: HDR10 shown as Dolby Vision (dvts.c): its values, and what one segment hands the next; 0057: dvSdr 1 / 2 an SDR picture (preset + 1) */
 static int dvCll_, dvMast_, dvLevel_ = 6, dvSdr_, dvAvc_;
+static long long sizeHint_; /* domar (0100) */
+void hls_conv_size(long long size) { sizeHint_ = size; }
 void hls_conv_dv(int maxCll, int mastMax, int level) { dvCll_ = maxCll; dvMast_ = mastMax; dvLevel_ = level; dvSdr_ = 0; dvAvc_ = 0; }
 void hls_conv_dvsdr(int bright, int avc, int level) { dvSdr_ = 1 + (bright > 0); dvAvc_ = avc; dvLevel_ = level; dvCll_ = dvMast_ = 0; } /* domar (0057; 0060 avc 1: H.264 as profile 9; 0088 avc 2: HEVC Main, profile 8 with the 8-bit RPU) */
 static Conv *conv; static unsigned convN; /* the current one, under mu */
-static void conv_free(Conv *c) { if (c->src) D->close(c->src); lanes_join(&c->rd); net_range_free(c->rd.net); for (int k = 1; k < LANES; k++) net_range_free(c->rd.lane[k]); free(c->rd.ring); free(c); }
+static void conv_free(Conv *c) { if (c->src) D->close(c->src); lanes_join(&c->rd); tail_free(&c->rd); net_range_free(c->rd.net); for (int k = 1; k < LANES; k++) net_range_free(c->rd.lane[k]); free(c->rd.ring); free(c); }
 static void *conv_free_run(void *a) { plat_thread_background(5); conv_free(a); return NULL; }
 static void conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the opening thread, the current slot) */
   pthread_mutex_lock(&mu); int last = --c->refs == 0; pthread_mutex_unlock(&mu); if (!last) return;
   /* domar (second review): a lane still opening its connection (0091: TLS 2-2.5 s, 15 s at most) is waited for on a
      thread of its own: the last holder is the drawing thread when the player lets go (Back, a failed conversion), and
      it stood still until the connection was up */
-  int warm = 0; for (int k = 1; k < LANES; k++) warm |= c->rd.warmOn[k];
+  int warm = c->rd.tail && c->rd.tail->on && !c->rd.tail->joined; for (int k = 1; k < LANES; k++) warm |= c->rd.warmOn[k]; /* (domar 0100: the end's read too) */
   pthread_t t; if (warm && !pthread_create(&t, NULL, conv_free_run, c)) { pthread_detach(t); return; }
   conv_free(c);
 }
@@ -257,7 +279,7 @@ static void *conv_open(void *a) {
   { int fr = plat_mem_free_mb(); c->rd.cap = fr >= 300 ? RING_BIG : RING; /* domar (0091): the TV's memory before its player takes the film's */
     c->rd.ring = malloc((size_t)c->rd.cap); if (!c->rd.ring && c->rd.cap > RING) { c->rd.cap = RING; c->rd.ring = malloc(RING); }
     fprintf(stderr, "[dts] reading through a ring of %d MiB (TV free %d MB)\n", c->rd.cap >> 20, fr); }
-  c->rd.opening = 1;
+  c->rd.opening = 1; tail_start(&c->rd, &c->dead); /* domar (0100) */
   if (!c->rd.net || !c->rd.ring) snprintf(err, sizeof err, "out of memory");
   else if (!dts_load()) snprintf(err, sizeof err, "no converter library");
   else { unsigned char b1; if (rd_read(&c->rd, 0, &b1, 1) < 1) snprintf(err, sizeof err, "the file can't be read"); /* (its first bytes, and its size with them) */
@@ -286,6 +308,7 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   Conv *c = calloc(1, sizeof *c); if (!c) return;
   snprintf(c->rd.url, sizeof c->rd.url, "%s", url); c->rd.size = -1; c->running = -100; c->ord = audioOrd; c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) | (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0); c->refs = 2; c->t0 = mono_s(); c->lastAsked = -100;
   { AfillCarry a0 = AFILL_CARRY0; c->afCarry = a0; } /* domar (0079) */
+  c->rd.sizeHint = sizeHint_; sizeHint_ = 0; /* domar (0100) */
   if (flags & HC_FAKEDV) { DvtsCarry z = DVTS_CARRY0; c->fakeDv = 1; c->dvCll = dvCll_; c->dvMast = dvMast_; c->dvLevel = dvLevel_; c->dvSdr = dvSdr_; c->dvAvc = dvAvc_; c->dvCarry = z; } /* domar */
   if (!start()) { c->state = -1; snprintf(c->err, sizeof c->err, "no local server"); }
   pthread_mutex_lock(&mu); c->id = ++convN; conv = c; pthread_mutex_unlock(&mu);
